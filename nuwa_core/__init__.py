@@ -15,20 +15,18 @@
 - self_evolution_state: 自我进化状态管理
 - cache_manager: 缓存管理器
 - memory_optimizer: 内存优化器
-- riemannian_semantic_field: 黎曼几何语义场
-- adaptive_pid: 自适应PID控制
+- riemannian_semantic_field: 黎曼几何语义场（实验性算法，但已接入主链路，
+  可用配置项 enable_semantic_field 关闭）
+
+实验模块（未接入主链路，见 experimental/）：
+- adaptive_pid: 自适应PID控制（PPO）——已移出本包，需显式从 experimental 导入
 
 注意：nuwa_kernel.py 已废弃，统一使用 nuwa_kernel_async.py
 """
 
 # 女娲内核相关（统一为异步架构，保持向后兼容）
-# 自适应PID控制
-from .adaptive_pid import (
-    AdaptivePIDController,
-    PPOAgent,
-    compute_control_output,
-    create_adaptive_controller,
-)
+# 注意：自适应 PID / PPO 已移至 experimental.adaptive_pid（未接入主链路），
+# 不再从本包默认导出。需要时显式导入：from experimental.adaptive_pid import ...
 from .drive_system import BioRhythm, PIDController
 from .memory_cortex import MemoryCortex
 from .memory_dreamer import MemoryDreamer
@@ -78,11 +76,7 @@ __all__ = [
     "MemoryDreamer",
     "Personality",
     "SelfEvolutionState",
-    # 自适应PID控制
-    "AdaptivePIDController",
-    "PPOAgent",
-    "create_adaptive_controller",
-    "compute_control_output",
+    # 自适应PID控制已移至 experimental.adaptive_pid，不在此导出
     # 模型工具
     "EMBEDDING_MODEL_NAME",
     "DEFAULT_EMBEDDING_DIR",

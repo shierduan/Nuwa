@@ -57,6 +57,9 @@ model_dir: "models"
 # ========== 系统配置 ==========
 enable_heartbeat: true
 enable_debug_mode: false
+# 实验性算法开关：黎曼语义场已接入主链路（惊奇门控 + 语义演化分析），
+# 设为 false 可关闭，不影响对话主流程
+enable_semantic_field: true
 log_level: "INFO"
 
 # ========== 使用说明 ==========

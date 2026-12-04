@@ -90,6 +90,11 @@ class NuwaConfig:
     enable_debug_mode: bool = False
     log_level: str = "INFO"
 
+    # 实验性算法开关
+    # 黎曼语义场：已接入主链路（记忆检索的惊奇门控 + 语义演化分析），
+    # 但算法仍在验证。关闭后这两处会跳过，不影响对话主流程。
+    enable_semantic_field: bool = True
+
     # 监控配置
     metrics_port: int = 8080
 

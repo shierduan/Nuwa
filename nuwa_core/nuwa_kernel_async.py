@@ -18,6 +18,7 @@ import os
 import re
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 检查依赖
@@ -273,8 +274,13 @@ class NuwaKernelAsync:
         logger.info("人格与进化系统已初始化")
 
         # 9. 核心向量（语义场论）
+        # 实验性算法开关：可由 config.yaml 的 enable_semantic_field 关闭。
+        self._semantic_field_enabled = self._read_semantic_field_switch()
         self._core_vector = None
-        self._init_core_vector()
+        if self._semantic_field_enabled:
+            self._init_core_vector()
+        else:
+            logger.info("黎曼语义场已通过配置关闭（enable_semantic_field=false）")
 
         # 10. 状态历史管理（内存优化）
         self.state_history_manager = StateHistoryManager(max_history=50)
@@ -527,6 +533,21 @@ class NuwaKernelAsync:
 
         return sentences
 
+
+    def _read_semantic_field_switch(self) -> bool:
+        """读取 enable_semantic_field 配置（默认启用）
+
+        内核由 service.py 构造时不传 config 对象，因此这里直接读 config/config.yaml。
+        """
+        try:
+            import yaml
+            cfg_path = Path("config") / "config.yaml"
+            if not cfg_path.is_file():
+                return True
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            return bool(cfg.get("enable_semantic_field", True))
+        except Exception:  # noqa: BLE001 - 读取失败不应阻断启动
+            return True
 
     def _init_core_vector(self):
         """初始化核心人格向量"""
@@ -1334,7 +1355,13 @@ class NuwaKernelAsync:
         return sanitized
 
     def _analyze_semantic_evolution(self, user_input: str, reply: str) -> Dict:
-        """分析语义场演化"""
+        """分析语义场演化
+
+        实验性算法：已接入主链路，可用配置项 `enable_semantic_field` 关闭。
+        关闭时返回 {"skipped": "disabled"}，不影响对话主流程。
+        """
+        if not self._semantic_field_enabled:
+            return {"skipped": "disabled"}
         try:
             # 构建状态描述
             state_text = f"用户: {user_input}\n女娲: {reply}"
