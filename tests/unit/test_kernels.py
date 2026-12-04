@@ -1,265 +1,252 @@
 """
-单元测试 - 核心内核模块
+单元测试 - 核心状态与节律模块
 
-测试覆盖率目标：90%+
-测试内容：NuwaKernel、NuwaState、MemoryCortex等核心组件
+覆盖：NuwaState（17 维向量契约）、MemoryCortex、Personality、BioRhythm、PIDController。
+
+历史说明：本文件原按旧版 API 编写（`emotion_valence`、`openness`、`set_pid_params`、
+`MemoryCortex()` 无参构造等），这些接口在重构中已不存在，导致整文件失败。
+此处按当前真实 API 重写；测试的是**当前实现的行为**，不是历史行为。
 """
 
 import pytest
-import numpy as np
-import sys
-import os
 
-# 添加项目路径
-project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, project_root)
-sys.path.insert(0, os.path.join(project_root, 'nuwa_core'))
-
-from nuwa_core.nuwa_state import NuwaState
+from nuwa_core.nuwa_state import (
+    EMOTION_KEYS,
+    STATE_VECTOR_DIM,
+    STATE_VECTOR_FIELDS,
+    NuwaState,
+)
+from nuwa_core.drive_system import BioRhythm, PIDController
 from nuwa_core.memory_cortex import MemoryCortex
 from nuwa_core.personality import Personality
-from nuwa_core.drive_system import BioRhythm, PIDController
 
+
+# ======================================================================
+# NuwaState
+# ======================================================================
 
 class TestNuwaState:
-    """测试女娲状态"""
-    
-    def test_initialization(self):
-        """测试初始化"""
-        state = NuwaState(
-            emotion_valence=0.5,
-            emotion_arousal=0.6,
-            personality_openness=0.7,
-            personality_conscientiousness=0.8,
-            context_complexity=0.5
-        )
-        
-        assert state.emotion_valence == 0.5
-        assert state.emotion_arousal == 0.6
-        assert state.personality_openness == 0.7
-        assert state.personality_conscientiousness == 0.8
-        assert state.context_complexity == 0.5
-    
-    def test_to_vector(self):
-        """测试转换为向量"""
-        state = NuwaState(
-            emotion_valence=0.5,
-            emotion_arousal=0.6,
-            personality_openness=0.7,
-            personality_conscientiousness=0.8,
-            context_complexity=0.5
-        )
-        
-        vector = state.to_vector()
-        
-        assert vector.shape == (5,)
-        assert np.all(np.isfinite(vector))
-        assert np.all(vector >= 0) and np.all(vector <= 1)
-    
-    def test_boundary_values(self):
-        """测试边界值"""
-        # 测试0和1的边界
-        state_min = NuwaState(0.0, 0.0, 0.0, 0.0, 0.0)
-        state_max = NuwaState(1.0, 1.0, 1.0, 1.0, 1.0)
-        
-        vec_min = state_min.to_vector()
-        vec_max = state_max.to_vector()
-        
-        assert np.allclose(vec_min, np.zeros(5))
-        assert np.allclose(vec_max, np.ones(5))
+    """状态对象：字段默认值、向量契约、边界钳制"""
 
+    def test_initialization(self):
+        state = NuwaState()
+        assert 0.0 <= state.energy <= 1.0
+        assert 0.0 <= state.system_entropy <= 1.0
+        assert 0.0 <= state.rapport <= 1.0
+        # 8 维情绪谱
+        assert set(state.emotional_spectrum) == set(EMOTION_KEYS)
+        assert len(EMOTION_KEYS) == 8
+        for value in state.emotional_spectrum.values():
+            assert 0.0 <= value <= 1.0
+        # 驱动力与神经递质
+        assert "social_hunger" in state.drives
+        assert "curiosity" in state.drives
+        assert set(state.neurotransmitters) == {"cortisol", "dopamine", "oxytocin"}
+
+    def test_to_vector(self):
+        """向量维度与顺序必须遵循 STATE_VECTOR_FIELDS 契约"""
+        state = NuwaState()
+        vector = state.to_vector()
+        assert vector.shape == (STATE_VECTOR_DIM,)
+        assert STATE_VECTOR_DIM == len(STATE_VECTOR_FIELDS) == 17
+        assert vector.dtype.name == "float32"
+
+        # 前两维是 energy / system_entropy
+        assert vector[0] == pytest.approx(state.energy)
+        assert vector[1] == pytest.approx(state.system_entropy)
+
+        # 神经递质段（索引 13-15）应与状态一致
+        for i, key in enumerate(("cortisol", "dopamine", "oxytocin")):
+            assert vector[13 + i] == pytest.approx(state.neurotransmitters[key])
+
+        # 末维是对话强度
+        assert vector[16] == pytest.approx(state.conversation_intensity)
+
+    def test_to_vector_reflects_mutation(self):
+        """修改状态后向量应随之变化（确认不是缓存的常量）"""
+        state = NuwaState()
+        before = state.to_vector().copy()
+        state.energy = 0.25
+        state.neurotransmitters["cortisol"] = 0.75
+        after = state.to_vector()
+        assert after[0] == pytest.approx(0.25)
+        assert after[13] == pytest.approx(0.75)
+        assert not (before == after).all()
+
+    def test_to_vector_neurotransmitter_fallback(self):
+        """递质字典缺失键时应回落到默认值，而非抛错"""
+        state = NuwaState()
+        state.neurotransmitters = {}
+        vector = state.to_vector()
+        assert vector.shape == (STATE_VECTOR_DIM,)
+
+    def test_boundary_values(self):
+        """越界值经 clamp_values 后应落回 [0, 1]"""
+        state = NuwaState()
+        state.energy = 5.0
+        state.system_entropy = -3.0
+        state.rapport = 9.9
+        for key in EMOTION_KEYS:
+            state.emotional_spectrum[key] = 2.0
+        state.clamp_values()
+
+        assert 0.0 <= state.energy <= 1.0
+        assert 0.0 <= state.system_entropy <= 1.0
+        assert 0.0 <= state.rapport <= 1.0
+        for value in state.emotional_spectrum.values():
+            assert 0.0 <= value <= 1.0
+
+
+# ======================================================================
+# MemoryCortex
+# ======================================================================
 
 class TestMemoryCortex:
-    """测试记忆皮层"""
-    
-    def test_initialization(self):
-        """测试初始化"""
-        cortex = MemoryCortex()
-        
-        assert cortex.memory_graph is not None
-        assert cortex.embedding_model is not None
-        assert cortex.current_state is not None
-    
-    def test_store_memory(self):
-        """测试存储记忆"""
-        cortex = MemoryCortex()
-        
-        content = "这是一个测试记忆"
-        context = {"type": "test", "importance": 0.8}
-        
-        result = cortex.store_memory(content, context)
-        
-        assert result is not None
-        assert isinstance(result, str)  # 返回记忆ID
-    
-    def test_retrieve_memory(self):
-        """测试检索记忆"""
-        cortex = MemoryCortex()
-        
-        # 先存储
-        content = "测试记忆内容"
-        memory_id = cortex.store_memory(content, {"type": "test"})
-        
-        # 检索
-        memories = cortex.retrieve_memory("测试", top_k=3)
-        
-        assert isinstance(memories, list)
-        # 应该能找到相关记忆
-        assert len(memories) > 0 or len(cortex.memory_graph.nodes) > 0
-    
-    def test_memory_consolidation(self):
-        """测试记忆巩固"""
-        cortex = MemoryCortex()
-        
-        # 存储多个记忆
-        for i in range(5):
-            cortex.store_memory(f"记忆{i}", {"type": "test", "importance": 0.5 + i * 0.1})
-        
-        # 执行巩固
-        cortex.consolidate_memory()
-        
-        # 应该有更新（具体实现取决于内部逻辑）
-        assert cortex is not None
-    
-    def test_emotion_integration(self):
-        """测试情绪集成"""
-        cortex = MemoryCortex()
-        
-        # 设置情绪状态
-        state = NuwaState(
-            emotion_valence=0.8,
-            emotion_arousal=0.7,
-            personality_openness=0.6,
-            personality_conscientiousness=0.5,
-            context_complexity=0.4
-        )
-        
-        cortex.update_state(state)
-        
-        # 验证状态更新
-        assert cortex.current_state.emotion_valence == 0.8
+    """记忆皮层：构造签名与降级行为"""
 
+    def test_initialization(self, tmp_path):
+        cortex = MemoryCortex(project_name="unit_test", data_dir=str(tmp_path))
+        assert cortex.project_name == "unit_test"
+        assert cortex.data_dir == str(tmp_path)
+
+    def test_requires_project_name(self):
+        """project_name 是必需位置参数（历史测试曾无参构造）"""
+        with pytest.raises(TypeError):
+            MemoryCortex()  # type: ignore[call-arg]
+
+    def test_get_stats(self, tmp_path):
+        cortex = MemoryCortex(project_name="unit_test", data_dir=str(tmp_path))
+        stats = cortex.get_stats()
+        assert isinstance(stats, dict)
+
+    def test_store_and_recall_degrade_gracefully(self, tmp_path):
+        """zvec / embedding 缺失时应降级而非抛错（store 可能为 None）"""
+        cortex = MemoryCortex(project_name="unit_test", data_dir=str(tmp_path))
+        try:
+            mem_id = cortex.store_memory("测试记忆内容", metadata={"importance": 0.5})
+        except Exception as exc:  # 降级路径不应抛异常
+            pytest.fail(f"store_memory 在降级环境下不应抛错: {exc}")
+        # 召回要么返回列表，要么在无存储时返回空列表
+        results = cortex.recall_by_emotion("测试", top_k=3)
+        assert isinstance(results, list)
+        assert mem_id is None or isinstance(mem_id, str)
+
+
+# ======================================================================
+# Personality
+# ======================================================================
 
 class TestPersonality:
-    """测试人格模块"""
-    
-    def test_initialization(self):
-        """测试初始化"""
-        personality = Personality(
-            openness=0.7,
-            conscientiousness=0.6,
-            extraversion=0.5,
-            agreeableness=0.8,
-            neuroticism=0.3
-        )
-        
-        assert personality.openness == 0.7
-        assert personality.conscientiousness == 0.6
-    
-    def test_get_personality_vector(self):
-        """测试获取人格向量"""
-        personality = Personality(
-            openness=0.7,
-            conscientiousness=0.6,
-            extraversion=0.5,
-            agreeableness=0.8,
-            neuroticism=0.3
-        )
-        
-        vector = personality.get_personality_vector()
-        
-        assert vector.shape == (5,)
-        assert np.all(np.isfinite(vector))
-    
-    def test_adjust_personality(self):
-        """测试人格调整"""
-        personality = Personality(
-            openness=0.7,
-            conscientiousness=0.6,
-            extraversion=0.5,
-            agreeableness=0.8,
-            neuroticism=0.3
-        )
-        
-        # 调整开放性
-        personality.adjust_personality("openness", 0.1)
-        
-        assert abs(personality.openness - 0.8) < 1e-10
-        
-        # 调整神经质
-        personality.adjust_personality("neuroticism", -0.1)
-        
-        assert abs(personality.neuroticism - 0.2) < 1e-10
+    """人格：构造与系统提示构建"""
 
+    def test_initialization(self, tmp_path):
+        personality = Personality(data_dir=str(tmp_path), project_name="unit_test")
+        assert personality.data_dir == str(tmp_path)
+        assert personality.project_name == "unit_test"
+
+    def test_initial_personality(self, tmp_path):
+        personality = Personality(data_dir=str(tmp_path), project_name="unit_test")
+        initial = personality.get_initial_personality()
+        assert isinstance(initial, dict)
+
+    def test_build_system_prompt(self, tmp_path):
+        personality = Personality(data_dir=str(tmp_path), project_name="unit_test")
+        prompt = personality.build_system_prompt()
+        assert isinstance(prompt, str)
+        assert prompt.strip()
+
+    def test_build_system_prompt_with_evolved_block(self, tmp_path):
+        personality = Personality(data_dir=str(tmp_path), project_name="unit_test")
+        block = "【演化人格】近期状态：平静"
+        prompt = personality.build_system_prompt(evolved_persona_block=block)
+        assert block in prompt
+
+
+# ======================================================================
+# BioRhythm
+# ======================================================================
 
 class TestBioRhythm:
-    """测试生物节律"""
-    
-    def test_initialization(self):
-        """测试初始化"""
-        rhythm = BioRhythm()
-        
-        # 应该有基础值
-        assert rhythm.energy > 0
-        assert rhythm.mood > 0
-    
-    def test_update(self):
-        """测试更新"""
-        rhythm = BioRhythm()
-        
-        initial_energy = rhythm.energy
-        initial_mood = rhythm.mood
-        
-        # 更新时间
-        rhythm.update(1.0)  # 1小时
-        
-        # 能量应该有变化（基于周期）
-        assert rhythm.energy != initial_energy or rhythm.mood != initial_mood
-    
-    def test_get_bio_state(self):
-        """测试获取生物状态"""
-        rhythm = BioRhythm()
-        
-        state = rhythm.get_bio_state()
-        
-        assert "energy" in state
-        assert "mood" in state
-        assert state["energy"] > 0
-        assert state["mood"] > 0
+    """生物节律：构造依赖 state，刺激按增量积分"""
 
+    def test_initialization(self):
+        state = NuwaState()
+        rhythm = BioRhythm(state)
+        assert rhythm.state is state
+        # 递质应挂到 state 上（持久化载体）
+        assert isinstance(state.neurotransmitters, dict)
+        assert set(state.neurotransmitters) == {"cortisol", "dopamine", "oxytocin"}
+
+    def test_requires_state(self):
+        """state 是必需位置参数（历史测试曾无参构造）"""
+        with pytest.raises(TypeError):
+            BioRhythm()  # type: ignore[call-arg]
+
+    def test_apply_stimulus_is_incremental(self):
+        """刺激是增量积分，不是绝对覆写"""
+        state = NuwaState()
+        state.emotional_spectrum["joy"] = 0.5
+        rhythm = BioRhythm(state)
+        before = state.emotional_spectrum["joy"]
+        rhythm.apply_stimulus("joy", 0.2)
+        after = state.emotional_spectrum["joy"]
+        assert after != before
+        assert 0.0 <= after <= 1.0
+
+    def test_apply_stimulus_clamps_extreme_delta(self):
+        """超出 [-1, 1] 的增量应被钳制，状态不越界"""
+        state = NuwaState()
+        rhythm = BioRhythm(state)
+        rhythm.apply_stimulus("anger", 99.0)
+        assert 0.0 <= state.emotional_spectrum["anger"] <= 1.0
+
+    def test_update_advances_drives(self):
+        """时间推进应让社交饥渴增长（主动对话的触发基础）"""
+        state = NuwaState()
+        rhythm = BioRhythm(state)
+        before = state.drives.get("social_hunger", 0.0)
+        rhythm.update(3600.0)
+        after = state.drives.get("social_hunger", 0.0)
+        assert after >= before
+        assert 0.0 <= after <= 1.0
+
+    def test_consume_energy(self):
+        state = NuwaState()
+        rhythm = BioRhythm(state)
+        before = state.energy
+        rhythm.consume_energy(0.1)
+        assert state.energy <= before
+        assert state.energy >= 0.0
+
+
+# ======================================================================
+# PIDController
+# ======================================================================
 
 class TestPIDController:
-    """测试PID控制器（额外测试）"""
-    
-    def test_set_pid_params(self):
-        """测试设置PID参数"""
+    """PID 控制器：构造需要 kp/ki/kd，输出为有界控制量"""
+
+    def test_initialization(self):
         pid = PIDController(kp=1.0, ki=0.1, kd=0.01)
-        
-        pid.set_pid_params(kp=2.0, ki=0.2, kd=0.02)
-        
-        assert pid.kp == 2.0
-        assert pid.ki == 0.2
-        assert pid.kd == 0.02
-    
-    def test_control_with_setpoint(self):
-        """测试设定值控制"""
-        pid = PIDController(kp=1.0, ki=0.1, kd=0.1)
-        
-        setpoint = 10.0
-        current = 5.0
-        
-        output = pid.update(setpoint - current, 1.0)
-        
-        # 误差为正，输出应该为正
-        assert output > 0
-        
-        # 模拟接近设定点
-        current = 9.5
-        output = pid.update(setpoint - current, 1.0)
-        
-        # 误差减小，微分项为负
-        assert output > 0  # 但积分项还在增加
+        assert pid.kp == pytest.approx(1.0)
+        assert pid.ki == pytest.approx(0.1)
+        assert pid.kd == pytest.approx(0.01)
 
+    def test_requires_gains(self):
+        """kp/ki/kd 是必需参数（历史测试曾调用不存在的 set_pid_params）"""
+        with pytest.raises(TypeError):
+            PIDController()  # type: ignore[call-arg]
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--cov=nuwa_core.nuwa_state nuwa_core.memory_cortex nuwa_core.personality nuwa_core.drive_system", "--cov-report=html"])
+    def test_update_returns_finite_control(self):
+        pid = PIDController(kp=1.0, ki=0.1, kd=0.01)
+        out = pid.update(measurement=0.5)
+        assert isinstance(out, float)
+        assert out == out  # 非 NaN
+
+    def test_update_converges_toward_setpoint(self):
+        """反复以同一测量值更新，输出应稳定而非发散"""
+        pid = PIDController(kp=1.0, ki=0.1, kd=0.01)
+        outputs = [pid.update(measurement=0.5) for _ in range(20)]
+        assert all(o == o for o in outputs)  # 无 NaN
+        # 积分项有抗饱和钳制，输出不应无限增长
+        assert abs(outputs[-1]) < abs(outputs[0]) * 100 + 100

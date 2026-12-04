@@ -26,6 +26,16 @@ from nuwa_core.nuwa_kernel_async import NuwaKernelAsync as NuwaKernel
 from nuwa_core.memory_cortex import MemoryCortex
 
 
+def _embedding_available() -> bool:
+    """记忆存取依赖 sentence-transformers；缺失时向量无法生成，检索必为空。"""
+    try:
+        from nuwa_core.memory_cortex import EMBEDDING_AVAILABLE
+        return bool(EMBEDDING_AVAILABLE)
+    except Exception:
+        return False
+
+
+@unittest.skipUnless(_embedding_available(), "需要 sentence-transformers（embedding 模型）")
 class TestTimeTravelMemory(unittest.TestCase):
     """时间感知记忆测试类"""
     
@@ -37,7 +47,7 @@ class TestTimeTravelMemory(unittest.TestCase):
         
         # 清理旧的测试数据
         test_state_path = os.path.join(self.test_data_dir, self.test_project_name, "state.json")
-        test_memory_path = os.path.join(self.test_data_dir, self.test_project_name, "memory.lance")
+        test_memory_path = os.path.join(self.test_data_dir, self.test_project_name, "zvec")
         
         if os.path.exists(test_state_path):
             os.remove(test_state_path)
@@ -62,7 +72,7 @@ class TestTimeTravelMemory(unittest.TestCase):
         """测试后清理"""
         # 清理测试数据
         test_state_path = os.path.join(self.test_data_dir, self.test_project_name, "state.json")
-        test_memory_path = os.path.join(self.test_data_dir, self.test_project_name, "memory.lance")
+        test_memory_path = os.path.join(self.test_data_dir, self.test_project_name, "zvec")
         
         if os.path.exists(test_state_path):
             os.remove(test_state_path)
@@ -105,7 +115,7 @@ class TestTimeTravelMemory(unittest.TestCase):
             timestamp=timestamp
         )
     
-    @patch('nuwa_core.nuwa_kernel.datetime')
+    @patch('nuwa_core.nuwa_kernel_async.datetime')
     @patch('nuwa_core.memory_cortex.datetime')
     def test_chronological_memory_recall(self, mock_memory_datetime, mock_kernel_datetime):
         """测试时间感知记忆召回"""
@@ -256,7 +266,7 @@ class TestTimeTravelMemoryWithRealLLM(unittest.TestCase):
         
         # 清理旧的测试数据
         test_state_path = os.path.join(self.test_data_dir, self.test_project_name, "state.json")
-        test_memory_path = os.path.join(self.test_data_dir, self.test_project_name, "memory.lance")
+        test_memory_path = os.path.join(self.test_data_dir, self.test_project_name, "zvec")
         
         if os.path.exists(test_state_path):
             os.remove(test_state_path)
@@ -272,6 +282,8 @@ class TestTimeTravelMemoryWithRealLLM(unittest.TestCase):
             model_name="local-model"
         )
     
+    @unittest.skip("需要真实 LLM（LM Studio），常规回归跳过")
+    @unittest.skip("需要真实 LLM（LM Studio），常规回归跳过")
     def test_chronological_memory_with_real_llm(self):
         """使用真实 LLM 测试时间感知记忆（需要 LM Studio 运行）"""
         # 检查 LLM 客户端是否可用

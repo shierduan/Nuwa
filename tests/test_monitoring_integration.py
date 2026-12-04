@@ -4,6 +4,7 @@
 测试监控指标收集器与核心系统的集成
 """
 
+import numpy as np
 import pytest
 import sys
 import os
@@ -317,20 +318,14 @@ class TestMonitoringWithCoreSystems:
     
     def test_monitoring_with_pid_controller(self):
         """测试PID控制器的监控"""
-        from nuwa_core.adaptive_pid import create_adaptive_controller
+        from experimental.adaptive_pid import create_adaptive_controller
         
         collector = init_metrics_collector()
         controller = create_adaptive_controller()
         
         # 多次更新并记录
         for i in range(10):
-            state = NuwaState(
-                emotion_valence=np.random.rand(),
-                emotion_arousal=np.random.rand(),
-                personality_openness=0.7,
-                personality_conscientiousness=0.8,
-                context_complexity=0.5
-            )
+            state = NuwaState()
             
             performance = 0.8 + np.random.rand() * 0.2
             

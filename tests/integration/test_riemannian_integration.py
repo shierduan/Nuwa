@@ -23,10 +23,20 @@ from nuwa_core.riemannian_semantic_field import StateVector, vectorize_state, ca
 from nuwa_core.memory_cortex import MemoryCortex
 
 
+
+def _embedding_available() -> bool:
+    """记忆存取依赖 sentence-transformers；缺失时 embedding_model 为 None。"""
+    try:
+        from nuwa_core.memory_cortex import EMBEDDING_AVAILABLE
+        return bool(EMBEDDING_AVAILABLE)
+    except Exception:
+        return False
+
+
 class TestRiemannianIntegration:
     """黎曼几何与系统的集成测试"""
     
-    def test_riemannian_replaces_euclidean(self):
+    def test_riemannian_replaces_euclidean(self, tmp_path):
         """验证黎曼几何可以替代欧几里得方法"""
         # 创建测试向量
         state = np.array([0.7, 0.5, 0.3, 0.1])
@@ -46,7 +56,7 @@ class TestRiemannianIntegration:
         # 对于接近的向量，能量应该相似
         assert abs(euclidean_energy - riemannian_energy) < 1.0
     
-    def test_evolution_improvement(self):
+    def test_evolution_improvement(self, tmp_path):
         """验证演化确实改善状态"""
         core = np.array([0.8, 0.6, 0.4, 0.2, 0.1])
         field = RigorousSemanticField(core_vector=core)
@@ -65,9 +75,13 @@ class TestRiemannianIntegration:
         # 能量应该降低
         assert energy_after <= energy_before + 0.1  # 允许轻微波动
     
-    def test_with_memory_cortex(self):
+    @pytest.mark.skipif(
+        not _embedding_available(),
+        reason="需要 sentence-transformers：记忆存取依赖 embedding 模型",
+    )
+    def test_with_memory_cortex(self, tmp_path):
         """与记忆皮层的集成"""
-        cortex = MemoryCortex()
+        cortex = MemoryCortex(project_name="riemannian_test", data_dir=str(tmp_path))
         
         # 存储一些记忆
         memories = [
@@ -105,7 +119,7 @@ class TestRiemannianIntegration:
         # 演化后的向量应该更接近核心
         # （在语义空间中更相关）
     
-    def test_hessian_guided_retrieval(self):
+    def test_hessian_guided_retrieval(self, tmp_path):
         """使用Hessian引导检索"""
         # 创建多个记忆向量
         memories = []
@@ -137,7 +151,7 @@ class TestRiemannianIntegration:
         # 应该是能量最低的3个
         assert energies[top3[0]] <= energies[top3[1]] <= energies[top3[2]]
     
-    def test_state_vector_evolution(self):
+    def test_state_vector_evolution(self, tmp_path):
         """测试StateVector的黎曼演化"""
         # 创建初始状态向量
         initial_vec = np.array([0.7, 0.5, 0.3, 0.1, 0.2])
@@ -168,7 +182,7 @@ class TestRiemannianIntegration:
         assert evolved_state.description != initial_state.description
         assert info['final_energy'] <= info['initial_energy'] + 0.1
     
-    def test_comparison_with_old_method(self):
+    def test_comparison_with_old_method(self, tmp_path):
         """对比新旧方法的性能"""
         # 测试数据
         test_cases = []

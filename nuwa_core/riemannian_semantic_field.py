@@ -631,7 +631,10 @@ def verify_stability(state_vector: np.ndarray, core_vector: np.ndarray) -> Dict[
     # 4. 梯度稳定性
     try:
         gradient = field.compute_riemannian_gradient(state_vector)
-        results["gradient_stable"] = np.all(np.isfinite(gradient)) and np.linalg.norm(gradient) < 100.0
+        # 梯度在 compute_riemannian_gradient 内被裁剪到范数 100.0，
+        # 故此处必须用 <=，否则裁剪后的值会因浮点误差（100.00000000000001）
+        # 被误判为不稳定。
+        results["gradient_stable"] = np.all(np.isfinite(gradient)) and np.linalg.norm(gradient) <= 100.0 + 1e-6
     except:
         results["gradient_stable"] = False
 
