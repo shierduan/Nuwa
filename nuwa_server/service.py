@@ -1,0 +1,134 @@
+"""
+服务层核心：内核与组件的生命周期管理
+====================================
+
+NuwaKernelAsync 是进程级单例（__new__ 防重复初始化），
+Web 服务与旧入口（终端/WS）共享同一内核实例。
+
+本模块为 FastAPI 各路由提供统一的组件获取入口。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+# 默认监听地址（安全默认：仅本机）
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 9119
+
+# 模块级单例
+_store: Optional[Any] = None
+_registry: Optional[Any] = None
+_kernel: Optional[Any] = None
+_kernel_started_at: Optional[float] = None  # 内核创建时刻（monotonic，避免系统改表影响）
+
+
+def _project_root() -> Path:
+    """定位项目根目录（nuwa_server/ 的上一级）"""
+    return Path(__file__).resolve().parent.parent
+
+
+def get_config() -> Dict[str, Any]:
+    """读取 config/config.yaml（不存在时返回空字典）"""
+    cfg_path = _project_root() / "config" / "config.yaml"
+    if not cfg_path.exists():
+        return {}
+    try:
+        import yaml
+        return yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    except Exception as e:  # pragma: no cover
+        logger.warning("读取配置失败: %s", e)
+        return {}
+
+
+def save_config(data: Dict[str, Any]) -> bool:
+    """保存 config/config.yaml（管理面板配置编辑用）"""
+    cfg_path = _project_root() / "config" / "config.yaml"
+    try:
+        import yaml
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(
+            yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8"
+        )
+        return True
+    except Exception as e:  # pragma: no cover
+        logger.exception("保存配置失败: %s", e)
+        return False
+
+
+def server_settings() -> Dict[str, Any]:
+    """服务端设置：config.yaml 的 server 段 + 环境变量覆盖"""
+    cfg = get_config().get("server", {}) or {}
+    return {
+        "host": os.environ.get("NUWA_SERVER_HOST", cfg.get("host", DEFAULT_HOST)),
+        "port": int(os.environ.get("NUWA_SERVER_PORT", cfg.get("port", DEFAULT_PORT))),
+        "auth_token": os.environ.get("NUWA_AUTH_TOKEN", cfg.get("auth_token", "")),
+    }
+
+
+def get_session_store():
+    """异步会话存储单例（SQLModel + aiosqlite）"""
+    global _store
+    if _store is None:
+        from .storage import AsyncSessionStore
+        _store = AsyncSessionStore()
+    return _store
+
+
+def get_skill_registry():
+    """统一技能注册表单例（与内核内实例独立，供管理面板 CRUD 使用）"""
+    global _registry
+    if _registry is None:
+        from nuwa_core.skills.skill_registry import SkillRegistry
+        cfg = get_config()
+        data_dir = cfg.get("data_dir", "data")
+        project = cfg.get("project_name", "nuwa")
+        runtime_dir = Path(data_dir) / project / "skills"
+        _registry = SkillRegistry(
+            skills_dirs=[str(runtime_dir), str(_project_root() / "skills")]
+        )
+    return _registry
+
+
+def get_kernel():
+    """获取/创建内核单例（惰性初始化；无 LLM 时也能启动，对话时降级）"""
+    global _kernel, _kernel_started_at
+    if _kernel is None:
+        from nuwa_core.nuwa_kernel_async import NuwaKernelAsync
+        cfg = get_config()
+        api_key = cfg.get("llm_api_key", "")
+        _kernel = NuwaKernelAsync(
+            project_name=cfg.get("project_name", "nuwa"),
+            data_dir=cfg.get("data_dir", "data"),
+            base_url=cfg.get("llm_base_url", ""),
+            api_key=api_key,
+            model_name=cfg.get("llm_model_name", ""),
+            enable_cache=cfg.get("cache_enabled", True),
+            cache_ttl=cfg.get("cache_ttl", 300),
+            max_tokens=cfg.get("llm_max_tokens", 4096),
+        )
+        _kernel_started_at = time.monotonic()
+        logger.info("内核已初始化 (llm_available=%s)", getattr(_kernel, "_llm_available", False))
+    return _kernel
+
+
+def kernel_uptime_seconds() -> int:
+    """内核自创建以来的运行秒数（未初始化时为 0）"""
+    if _kernel_started_at is None:
+        return 0
+    return max(0, int(time.monotonic() - _kernel_started_at))
+
+
+def reset_singletons() -> None:
+    """测试辅助：清空模块级单例"""
+    global _store, _registry, _kernel, _kernel_started_at
+    _store = None
+    _registry = None
+    _kernel = None
+    _kernel_started_at = None

@@ -1,0 +1,625 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   nuwa WebUI — DeepSeek Harness (dsh) 官方设计令牌
+   全部数值提取自 deepseek-ai/deepseek-harness ui-theme / web-styling，
+   前缀 --nwa-*，亮/暗两套语义别名经 :root[data-theme] 切换。
+   ============================================================ */
+
+:root {
+  /* ---- 圆角尺度（严格按用途，不得自造数值） ---- */
+  --nwa-radius-xs: 4px;      /* 行内代码、chip */
+  --nwa-radius-sm: 8px;      /* 紧凑控件 */
+  --nwa-radius-md: 12px;     /* 按钮(h-36)、输入框、导航行、菜单项 */
+  --nwa-radius-lg: 16px;     /* 菜单外层、代码块、分组内容 */
+  --nwa-radius-xl: 20px;     /* 设置卡片、消息气泡 */
+  --nwa-radius-panel: 28px;  /* composer、对话框、主面板 */
+
+  /* ---- DeepSeek 品牌蓝 ---- */
+  --nwa-ds-50: rgb(237, 243, 254);
+  --nwa-ds-100: rgb(228, 237, 253);
+  --nwa-ds-200: rgb(211, 226, 255);
+  --nwa-ds-300: rgb(183, 200, 254);
+  --nwa-ds-400: rgb(122, 170, 255);
+  --nwa-ds-450: rgb(86, 134, 254);
+  --nwa-ds-500: rgb(65, 118, 230);
+  --nwa-ds-600: rgb(72, 104, 178);
+  --nwa-ds-800: rgb(52, 65, 91);
+  --nwa-ds-900: rgb(40, 49, 66);
+
+  /* ---- 冷蓝灰中性 bluish ---- */
+  --nwa-bluish-00: #ffffff;
+  --nwa-bluish-50: rgb(249, 250, 251);
+  --nwa-bluish-60: rgb(245, 246, 247);
+  --nwa-bluish-75: rgb(241, 243, 245);
+  --nwa-bluish-100: rgb(235, 238, 242);
+  --nwa-bluish-150: rgb(233, 236, 242);
+  --nwa-bluish-200: rgb(225, 229, 238);
+  --nwa-bluish-300: rgb(207, 211, 214);
+  --nwa-bluish-400: rgb(173, 178, 184);
+  --nwa-bluish-500: rgb(151, 157, 166);
+  --nwa-bluish-600: rgb(129, 133, 140);
+  --nwa-bluish-700: rgb(97, 102, 107);
+  --nwa-bluish-750: rgb(67, 69, 74);
+  --nwa-bluish-800: rgb(53, 54, 56);
+  --nwa-bluish-850: rgb(44, 44, 46);
+  --nwa-bluish-875: rgb(35, 35, 36);
+  --nwa-bluish-900: rgb(27, 27, 28);
+  --nwa-bluish-950: rgb(21, 21, 23);
+  --nwa-bluish-1000: rgb(15, 17, 21);
+
+  /* ---- 状态色 ---- */
+  --nwa-green-500: rgb(34, 197, 94);
+  --nwa-red-500: rgb(239, 68, 68);
+  --nwa-red-600: rgb(236, 19, 19);
+  --nwa-amber-500: rgb(245, 158, 11);
+  --nwa-amber-600: rgb(221, 134, 41);
+  --nwa-violet-600: rgb(124, 58, 237);
+  --nwa-violet-400: rgb(167, 139, 250);
+  --nwa-blue-450: rgb(77, 147, 248);
+
+  /* ---- 动效 ---- */
+  --nwa-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --nwa-dur-fast: 0.1s;
+  --nwa-dur-base: 0.2s;
+  --nwa-dur-slow: 0.3s;
+
+  /* ---- 字体（dsh 官方栈；代码栈结尾不带裸 monospace） ---- */
+  --nwa-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Helvetica Neue", Arial, sans-serif;
+  --nwa-font-mono: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
+    "Courier New", "PingFang SC", "Microsoft YaHei";
+}
+
+/* ============ 浅色语义别名 ============ */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --nwa-bg-base: var(--nwa-bluish-00);
+  --nwa-bg-sidebar: var(--nwa-bluish-50);
+  --nwa-layer-1: var(--nwa-bluish-00);
+  --nwa-layer-2: var(--nwa-bluish-00);
+  --nwa-layer-3: var(--nwa-bluish-00);
+  --nwa-nav-item-active: var(--nwa-bluish-100);
+  --nwa-hover: rgba(38, 49, 72, 0.06);
+  --nwa-bubble: var(--nwa-ds-50);
+
+  --nwa-label-primary: var(--nwa-bluish-1000);
+  --nwa-label-secondary: var(--nwa-bluish-700);
+  --nwa-label-tertiary: var(--nwa-bluish-600);
+  --nwa-label-caption: var(--nwa-bluish-400);
+
+  /* dsh 特色：主按钮 = 近黑 */
+  --nwa-btn-primary-bg: var(--nwa-bluish-1000);
+  --nwa-btn-primary-fg: var(--nwa-bluish-00);
+
+  --nwa-accent: var(--nwa-ds-500);
+  --nwa-accent-soft: rgba(65, 118, 230, 0.1);
+
+  /* 0.5px 发丝线（4 层） */
+  --nwa-border-l1: rgba(0, 0, 0, 0.04);
+  --nwa-border-l2: rgba(0, 0, 0, 0.1);
+  --nwa-border-l3: rgba(0, 0, 0, 0.12);
+  --nwa-border-l4: rgba(0, 0, 0, 0.16);
+
+  --nwa-overlay: rgba(0, 0, 0, 0.24);
+  --nwa-menu-material: rgba(252, 253, 254, 0.7);
+  --nwa-code-bg: var(--nwa-bluish-50);
+  --nwa-code-fg: var(--nwa-ds-600);
+
+  --nwa-toast-bg: rgba(27, 27, 28, 0.92);
+  --nwa-toast-fg: var(--nwa-bluish-50);
+
+  /* 分层阴影（第一层 = 0.5px 发丝描边） */
+  --nwa-elevation-stroke: var(--nwa-border-l2);
+  --nwa-elevation-soft: 0 0 0 0.5px var(--nwa-elevation-stroke),
+    0 8px 24px rgba(15, 17, 21, 0.08);
+  --nwa-elevation-panel: 0 0 0 0.5px var(--nwa-elevation-stroke),
+    0 2px 6px rgba(15, 17, 21, 0.05), 0 12px 32px rgba(15, 17, 21, 0.12);
+  --nwa-elevation-prominent: 0 0 0 0.5px var(--nwa-elevation-stroke),
+    0 4px 12px rgba(15, 17, 21, 0.07), 0 20px 48px rgba(15, 17, 21, 0.18);
+
+  --nwa-focus-ring: 0 0 0 1.5px color-mix(in srgb, var(--nwa-ds-500) 45%, transparent);
+}
+
+/* ============ 暗色语义别名 ============ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --nwa-bg-base: var(--nwa-bluish-950);
+  --nwa-bg-sidebar: var(--nwa-bluish-875);
+  --nwa-layer-1: var(--nwa-bluish-875);
+  --nwa-layer-2: var(--nwa-bluish-850);
+  --nwa-layer-3: var(--nwa-bluish-800);
+  --nwa-nav-item-active: var(--nwa-bluish-800);
+  --nwa-hover: rgba(255, 255, 255, 0.06);
+  --nwa-bubble: rgba(65, 118, 230, 0.2);
+
+  --nwa-label-primary: var(--nwa-bluish-50);
+  --nwa-label-secondary: var(--nwa-bluish-300);
+  --nwa-label-tertiary: var(--nwa-bluish-400);
+  --nwa-label-caption: var(--nwa-bluish-500);
+
+  /* dsh 特色：主按钮 = 近白 */
+  --nwa-btn-primary-bg: var(--nwa-bluish-50);
+  --nwa-btn-primary-fg: var(--nwa-bluish-1000);
+
+  --nwa-accent: var(--nwa-ds-400);
+  --nwa-accent-soft: rgba(122, 170, 255, 0.14);
+
+  /* 0.5px 发丝线（4 层） */
+  --nwa-border-l1: rgba(255, 255, 255, 0.06);
+  --nwa-border-l2: rgba(255, 255, 255, 0.12);
+  --nwa-border-l3: rgba(255, 255, 255, 0.16);
+  --nwa-border-l4: rgba(255, 255, 255, 0.2);
+
+  --nwa-overlay: rgba(0, 0, 0, 0.5);
+  --nwa-menu-material: rgba(53, 54, 56, 0.7);
+  --nwa-code-bg: var(--nwa-bluish-900);
+  --nwa-code-fg: var(--nwa-ds-300);
+
+  --nwa-toast-bg: rgba(53, 54, 56, 0.96);
+  --nwa-toast-fg: var(--nwa-bluish-50);
+
+  /* 分层阴影（第一层 = 0.5px 发丝描边） */
+  --nwa-elevation-stroke: var(--nwa-border-l2);
+  --nwa-elevation-soft: 0 0 0 0.5px var(--nwa-elevation-stroke),
+    0 8px 24px rgba(0, 0, 0, 0.4);
+  --nwa-elevation-panel: 0 0 0 0.5px var(--nwa-elevation-stroke),
+    0 2px 6px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.45);
+  --nwa-elevation-prominent: 0 0 0 0.5px var(--nwa-elevation-stroke),
+    0 4px 12px rgba(0, 0, 0, 0.35), 0 20px 48px rgba(0, 0, 0, 0.55);
+
+  --nwa-focus-ring: 0 0 0 1.5px color-mix(in srgb, var(--nwa-ds-400) 55%, transparent);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--nwa-bg-base);
+    color: var(--nwa-label-primary);
+    font-family: var(--nwa-font-sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color var(--nwa-dur-base) var(--nwa-ease),
+      color var(--nwa-dur-base) var(--nwa-ease);
+  }
+
+  /* dsh 滚动条：细 + thumb 透明边框留白 */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--nwa-border-l3);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+    border-radius: 10px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--nwa-border-l4);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::selection {
+    background: var(--nwa-accent-soft);
+  }
+}
+
+@layer components {
+  /* ---------------- 按钮（h-36 / R12，dsh 尺度） ---------------- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--nwa-radius-md);
+    border: none;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: background-color var(--nwa-dur-fast) var(--nwa-ease),
+      color var(--nwa-dur-fast) var(--nwa-ease),
+      box-shadow var(--nwa-dur-fast) var(--nwa-ease),
+      transform var(--nwa-dur-fast) var(--nwa-ease);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .btn:focus-visible {
+    outline: none;
+    box-shadow: var(--nwa-focus-ring);
+  }
+
+  /* dsh 特色：主按钮近黑/近白 */
+  .btn-primary {
+    background: var(--nwa-btn-primary-bg);
+    color: var(--nwa-btn-primary-fg);
+    font-weight: 600;
+  }
+  .btn-primary:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* 信息按钮 = DeepSeek 品牌蓝实底 */
+  .btn-info {
+    background: var(--nwa-accent);
+    color: var(--nwa-bluish-00);
+    font-weight: 600;
+  }
+  .btn-info:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+  .btn-info:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* 次级按钮 = layer-2 底 + 发丝线 */
+  .btn-secondary {
+    background: var(--nwa-layer-2);
+    color: var(--nwa-label-primary);
+    border: 0.5px solid var(--nwa-border-l3);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--nwa-hover);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--nwa-label-secondary);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--nwa-hover);
+    color: var(--nwa-label-primary);
+  }
+
+  .btn-danger {
+    background: transparent;
+    color: var(--nwa-red-600);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.1);
+  }
+  .btn-danger:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* ---------------- 输入框（R12 + 发丝线 + focus-ring） ---------------- */
+  .field {
+    width: 100%;
+    background: var(--nwa-layer-1);
+    border: 0.5px solid var(--nwa-border-l3);
+    border-radius: var(--nwa-radius-md);
+    padding: 8px 12px;
+    font-size: 14px;
+    color: var(--nwa-label-primary);
+    outline: none;
+    transition: box-shadow var(--nwa-dur-fast) var(--nwa-ease),
+      border-color var(--nwa-dur-fast) var(--nwa-ease),
+      background-color var(--nwa-dur-fast) var(--nwa-ease);
+  }
+  .field::placeholder {
+    color: var(--nwa-label-caption);
+  }
+  .field:hover:not(:focus) {
+    border-color: var(--nwa-border-l4);
+  }
+  .field:focus {
+    box-shadow: var(--nwa-focus-ring);
+    border-color: transparent;
+  }
+
+  /* ---------------- 设置卡片（R20 + layer-2 + 发丝线 l4） ---------------- */
+  .settings-card {
+    background: var(--nwa-layer-2);
+    border: 0.5px solid var(--nwa-border-l4);
+    border-radius: var(--nwa-radius-xl);
+    padding: 18px 20px;
+    transition: background-color var(--nwa-dur-base) var(--nwa-ease);
+  }
+
+  /* ---------------- 高层表面（border:0，分层阴影） ---------------- */
+  .elevated-panel {
+    background: var(--nwa-layer-1);
+    border: 0;
+    border-radius: var(--nwa-radius-panel);
+    box-shadow: var(--nwa-elevation-panel);
+  }
+
+  /* composer 浮动卡片：focus 时 focus-ring 编排 */
+  .floating-card {
+    background: var(--nwa-layer-1);
+    border: 0;
+    border-radius: var(--nwa-radius-panel);
+    box-shadow: var(--nwa-elevation-panel);
+    transition: box-shadow var(--nwa-dur-base) var(--nwa-ease);
+  }
+  .floating-card:focus-within {
+    box-shadow: var(--nwa-elevation-panel), var(--nwa-focus-ring);
+  }
+
+  /* ---------------- 导航行（R12，active 左侧 3px accent 条） ---------------- */
+  .nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    border-radius: var(--nwa-radius-md);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color var(--nwa-dur-fast) var(--nwa-ease);
+  }
+  .nav-item:hover {
+    background: var(--nwa-hover);
+  }
+  .nav-item.is-active {
+    background: var(--nwa-nav-item-active);
+  }
+  .nav-item.is-active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 3px;
+    background: var(--nwa-accent);
+  }
+
+  /* 图标按钮（侧栏底部功能行） */
+  .icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--nwa-radius-sm);
+    color: var(--nwa-label-tertiary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background-color var(--nwa-dur-fast) var(--nwa-ease),
+      color var(--nwa-dur-fast) var(--nwa-ease);
+  }
+  .icon-button:hover {
+    background: var(--nwa-hover);
+    color: var(--nwa-label-primary);
+  }
+  .icon-button.is-active {
+    background: var(--nwa-nav-item-active);
+    color: var(--nwa-accent);
+  }
+
+  /* ---------------- chip（R4 等宽小标签） ---------------- */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: var(--nwa-radius-xs);
+    font-family: var(--nwa-font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--nwa-label-secondary);
+    background: var(--nwa-layer-3);
+    border: 0.5px solid var(--nwa-border-l2);
+  }
+  .chip-accent {
+    color: var(--nwa-accent);
+    background: var(--nwa-accent-soft);
+    border-color: transparent;
+  }
+
+  /* ---------------- 链接（dsh 规范） ---------------- */
+  .dsw-link {
+    color: var(--nwa-accent);
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+    transition: color var(--nwa-dur-fast) var(--nwa-ease);
+  }
+  .dsw-link:hover {
+    text-decoration: underline dotted;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 3px;
+  }
+
+  /* ---------------- 行内代码（R4 chip 材质） ---------------- */
+  .code-inline {
+    font-family: var(--nwa-font-mono);
+    font-size: 0.92em;
+    color: var(--nwa-code-fg);
+    background: var(--nwa-code-bg);
+    padding: 1px 5px;
+    border-radius: var(--nwa-radius-xs);
+  }
+
+  /* ---------------- 代码块（R16，dsh 材质） ---------------- */
+  .code-block {
+    background: var(--nwa-code-bg);
+    border-radius: var(--nwa-radius-lg);
+    font-family: var(--nwa-font-mono);
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--nwa-code-fg);
+  }
+
+  /* ---------------- 用户气泡（R20，--nwa-bubble） ---------------- */
+  .user-bubble {
+    background: var(--nwa-bubble);
+    border-radius: var(--nwa-radius-xl);
+    padding: 10px 16px;
+    color: var(--nwa-label-primary);
+    font-size: 14px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* ---------------- 工具调用卡片（等宽小卡 + 20px 强调图标托） ---------------- */
+  .tool-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 8px;
+    padding: 4px 10px 4px 4px;
+    border-radius: var(--nwa-radius-sm);
+    background: var(--nwa-layer-2);
+    border: 0.5px solid var(--nwa-border-l2);
+    font-family: var(--nwa-font-mono);
+    font-size: 11px;
+    color: var(--nwa-label-secondary);
+    max-width: 100%;
+  }
+  .tool-card .tool-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--nwa-accent-soft);
+    color: var(--nwa-accent);
+    flex-shrink: 0;
+  }
+
+  /* ---------------- 表格行（发丝线 + hover） ---------------- */
+  .table-row {
+    border-bottom: 0.5px solid var(--nwa-border-l1);
+    transition: background-color var(--nwa-dur-fast) var(--nwa-ease);
+  }
+  .table-row:hover {
+    background: var(--nwa-hover);
+  }
+  .table-row:last-child {
+    border-bottom: 0;
+  }
+
+  /* ---------------- 遮罩 + 对话框 ---------------- */
+  .dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: var(--nwa-overlay);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    animation: nwa-fade-in var(--nwa-dur-base) var(--nwa-ease);
+    /* dsh 规范：遮罩不模糊背景 */
+  }
+  .dialog-panel {
+    width: min(820px, 100%);
+    max-height: min(86vh, 900px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: nwa-dialog-in var(--nwa-dur-base) var(--nwa-ease);
+  }
+
+  /* ---------------- Toast ---------------- */
+  .toast {
+    background: var(--nwa-toast-bg);
+    color: var(--nwa-toast-fg);
+    border-radius: var(--nwa-radius-lg);
+    box-shadow: var(--nwa-elevation-panel);
+    padding: 10px 16px;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    animation: nwa-fade-up var(--nwa-dur-base) var(--nwa-ease);
+  }
+
+  /* ---------------- 分区标题 ---------------- */
+  .section-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--nwa-label-tertiary);
+    letter-spacing: 0.04em;
+  }
+}
+
+@layer utilities {
+  /* 消息入场 */
+  .animate-fade-up {
+    animation: nwa-fade-up var(--nwa-dur-base) var(--nwa-ease);
+  }
+  /* 流式 shimmer：文字渐变扫过 */
+  .shimmer-text {
+    background: linear-gradient(
+      90deg,
+      var(--nwa-label-tertiary) 40%,
+      var(--nwa-label-primary) 50%,
+      var(--nwa-label-tertiary) 60%
+    );
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: nwa-shimmer 1.6s linear infinite;
+  }
+  /* 流式光标 */
+  .stream-cursor {
+    display: inline-block;
+    color: var(--nwa-accent);
+    animation: nwa-pulse-soft 1.2s var(--nwa-ease) infinite;
+  }
+  /* 状态点呼吸 */
+  .animate-pulse-soft {
+    animation: nwa-pulse-soft 2.4s var(--nwa-ease) infinite;
+  }
+}
+
+/* ---------------- 关键帧 ---------------- */
+@keyframes nwa-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes nwa-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes nwa-dialog-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes nwa-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes nwa-pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* ---------------- 减弱动效 ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

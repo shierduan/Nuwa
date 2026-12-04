@@ -1,0 +1,302 @@
+# Nuwa（女娲）
+
+一个实验性、研究性质的 AI Agent 原型：不微调模型权重，而是在 LLM 之外挂接一套状态与记忆模块，提供可跟踪的状态向量、情绪谱、图增强记忆与技能调用。仓库附带一个本地 Web 管理面板。
+
+> **定位**：PoC / 研究原型，不是生产级系统，也不是"数字生命"。情绪、人格、自我进化等均由数学模型或简化算法驱动；语言输出完全取决于所接入的 LLM。各模块的接入程度不一（详见"已知限制"）。
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+
+## 目录
+
+- [快速开始](#快速开始)
+- [代码结构](#代码结构)
+- [核心模块](#核心模块)
+- [Web 服务与 API](#web-服务与-api)
+- [技能系统](#技能系统)
+- [配置说明](#配置说明)
+- [测试](#测试)
+- [部署](#部署)
+- [开发指南](#开发指南)
+- [已知限制](#已知限制)
+- [文档与许可](#文档与许可)
+
+## 快速开始
+
+### 1. 环境准备
+
+需要 Python 3.10+（`pyproject.toml` 要求 `>=3.10`）。
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+会话存储依赖 `sqlmodel` / `aiosqlite`（`nuwa_server/storage.py` 硬依赖），已在 `requirements.txt` 中声明。
+
+`zvec`（向量库）在 `requirements.txt` 中列为必需，但代码对此做了降级处理：初始化失败仅记录日志并将 `store` 置为 `None`，服务仍可启动，只是无法进行向量召回。`sentence-transformers`、`openai`、`prometheus-client`、`psutil` 缺失时同样降级。Windows 上 PyTorch 若安装失败，可参考 `requirements.txt` 注释改用 CPU 版镜像源。
+
+### 2. 配置 LLM
+
+配置从 `config/config.yaml` 读取，核心字段：
+
+```yaml
+llm_base_url: "http://127.0.0.1:1234/v1"   # 需为兼容 OpenAI Chat Completions 的地址
+llm_api_key: "your-api-key"
+llm_model_name: "local-model"
+```
+
+仓库内现有的 `config/config.yaml` 填的是一个第三方网关地址与占位 token（`REPLACE_WITH_YOUR_KILO_AI_JWT`），**必须替换**或改用 `config/config_example.yaml`。未配置可用 LLM 时服务仍可启动，内核会返回降级提示（如"我无法连接到语言模型服务"）。
+
+### 3. 启动 WebUI
+
+```bash
+python run_server.py --no-browser
+# 默认 http://127.0.0.1:9119
+```
+
+参数：
+
+- `--host 0.0.0.0`：允许局域网访问（先设置 `server.auth_token`）
+- `--port 9000`：指定端口
+- 不加 `--no-browser` 时尝试自动打开浏览器
+
+前端构建产物已在 `nuwa_server/static/dist/`，无需单独启动前端。
+
+### 4. 其他入口
+
+```bash
+python server_async.py       # 独立 WebSocket 服务，默认 127.0.0.1:8766
+python main_async.py         # 控制台交互
+python nuwactl.py --help     # 项目管理 CLI
+```
+
+`main_async.py` 的启动前依赖检查仍按旧的 LanceDB 编写，会检查 `pyarrow` 与 `lancedb`；实际项目已改用 zvec，故在仅安装 zvec 的环境中会误报缺失依赖。WebUI 与 WebSocket 入口不经过这段检查。
+
+## 代码结构
+
+三层，职责边界如下：
+
+- `nuwa_core/`：内核、状态、记忆、情绪、技能与指标，不依赖 Web 框架
+- `nuwa_server/`：FastAPI 应用、路由、会话存储（SQLModel + aiosqlite）、内核单例
+- `frontend/`：React 18 + TypeScript + Vite 6 单页应用，构建产物由 FastAPI 托管
+
+主链路（数据实际经过的路径）：
+
+```text
+用户输入 (WebUI / SSE / WebSocket)
+        │
+        ▼
+NuwaKernelAsync.process_input()  ──►  NuwaState
+        │                              13 维状态向量：
+        │                              1 energy + 1 entropy + 8 情绪 + 2 drives + 1 rapport
+        ├─ BioRhythm / PID ──────────► 精力、社交饥渴等生理量
+        ├─ GraphEnhancedMemoryCortex ──► 向量召回 + 图关联
+        │    ├─ MemoryCortex（zvec，可降级）
+        │    ├─ MemoryGraph（networkx）
+        │    └─ MemoryDreamer / MemoryConsolidator
+        ├─ SkillRegistry ────────────► <skill>name</skill> 显式调用
+        └─ RiemannianSemanticField ──► 势能 / 梯度 / 状态演化（实验模块）
+
+LLM 输出 ←── prompt 组装（人格 + 状态 + 技能目录 + 召回记忆）
+```
+
+## 核心模块
+
+下表按代码实际内容描述，未接入主链路的模块已标注。
+
+| 模块 | 文件 | 代码中的实际功能 |
+| --- | --- | --- |
+| 异步内核 | `nuwa_core/nuwa_kernel_async.py` | `process_input` / `process_input_stream`、状态加载、缓存、LLM 调用；LLM 不可用时走降级回复 |
+| 状态模型 | `nuwa_core/nuwa_state.py` | 8 维情绪谱（joy/anger/sadness/fear/trust/anticipation/disgust/surprise）、energy/entropy/rapport、2 个 drive；`to_vector()` 拼成 13 维；状态持久化 |
+| 生物节律 | `nuwa_core/drive_system.py` | `BioRhythm` 与 `PIDController`，管理精力与社交饥渴 |
+| 自适应 PID | `nuwa_core/adaptive_pid.py` | PID 控制器 + 一个简化版 PPO agent（含裁剪与训练逻辑） |
+| 黎曼语义场 | `nuwa_core/riemannian_semantic_field.py` | 势能、切空间投影、指数映射、黎曼梯度、状态演化与稳定性校验 |
+| 图增强记忆 | `nuwa_core/memory_graph.py` | `GraphEnhancedMemoryCortex`（组合 MemoryCortex + MemoryGraph）、记忆读写、情绪加权召回、访问计数同步、图导出 |
+| 记忆皮层 | `nuwa_core/memory_cortex.py` | zvec 向量存储封装、embedding 模型加载、情绪/时间加权召回 |
+| 记忆图 | `nuwa_core/memory_graph.py` | `MemoryGraph`：networkx 图、社区检测、访问计数、轨迹查询 (`graph_memory.py` 另有同名历史实现) |
+| 梦境与巩固 | `nuwa_core/memory_dreamer.py`、`memory_consolidation.py` | 分层巩固、摘要、遗忘；在内核初始化时创建 |
+| 自我进化 | `nuwa_core/self_evolution*.py` | 状态管理 + 一个独立的 Q-learning / 经验回放实现（`self_evolution_rl.py`）；内核主链路只导入 `self_evolution_state` |
+| 技能注册表 | `nuwa_core/skills/skill_registry.py` | 三源技能合并、frontmatter 解析、正文懒加载、启停状态持久化 |
+| 指标采集 | `nuwa_core/metrics_collector.py` | 缓存 / 召回 / LLM 调用等指标；依赖可选，缺失时只记日志 |
+
+最小内核用法：
+
+```python
+import asyncio
+from nuwa_core import NuwaKernelAsync
+
+async def main():
+    kernel = NuwaKernelAsync(
+        project_name="nuwa",
+        data_dir="data",
+        base_url="http://127.0.0.1:1234/v1",
+        api_key="local",
+        model_name="local-model",
+    )
+    result = await kernel.process_input("你好")
+    print(result["reply"])   # 返回字典含 reply；LLM 不可用时为降级提示
+
+asyncio.run(main())
+```
+
+记忆与图谱：
+
+```python
+from nuwa_core.memory_graph import GraphEnhancedMemoryCortex
+
+cortex = GraphEnhancedMemoryCortex(project_name="nuwa", data_dir="data")
+memory_id = cortex.store_memory("用户偏好简洁的界面", {"importance": 0.8})
+results = cortex.recall_by_emotion("界面偏好", top_k=5)
+graph_data = cortex.export_graph(limit=300)
+```
+
+## Web 服务与 API
+
+服务入口 `nuwa_server/app.py`，统一前缀 `/api`。配置 `server.auth_token` 后，除静态页面外均需携带 `X-Auth-Token`（或 `?token=`）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/chat` | SSE 流式对话，事件：`meta` → `delta`* → `skill_loaded`? → `done` / `error` |
+| GET/POST | `/api/sessions` | 会话列表 / 新建会话 |
+| GET/PUT/DELETE | `/api/sessions/{sid}` | 会话详情 / 改名 / 删除 |
+| GET | `/api/search` | 消息全文搜索 |
+| GET | `/api/status` | 内核状态、运行时长（`uptime_seconds` / `uptime_hint`）、技能摘要、最近会话 |
+| GET | `/api/skills` | 技能目录（含来源与冲突） |
+| GET | `/api/skills/{name}` | 单条技能详情（按需加载正文） |
+| PUT | `/api/skills/{name}/toggle` | 技能启停 |
+| POST | `/api/skills/reload` | 重新扫描技能目录 |
+| GET | `/api/memory` | 语义检索记忆 |
+| GET | `/api/memory/graph` | 记忆图节点 / 边 / 社区 / 统计 |
+| GET | `/api/memory/{memory_id}/trajectory` | 单条记忆的演化轨迹 |
+| GET/PUT | `/api/config` | 读取 / 保存 `config/config.yaml` |
+| GET | `/api/logs`、`/api/logs/files` | 日志查看（文件名白名单校验） |
+| GET | `/api/analytics` | Token / 消息量统计 |
+| GET/POST/PUT/DELETE | `/api/cron` | 定时任务 CRUD |
+| POST | `/api/cron/{job_id}/run` | 立即执行定时任务 |
+
+关于 SSE：`/api/chat` 用 `event: <name>\ndata: <json>` 格式。`skill_loaded` 事件在流式过程中累积到列表，随 `done` 事件前的处理一并发给用户端，并非在技能触发瞬间单独推送。
+
+管理面板侧边栏共 **8 个面板入口**：状态、技能、会话、记忆、分析、定时任务、日志、配置；另有主聊天界面。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
+
+## 技能系统
+
+技能注册表合并三类来源（见 `nuwa_core/skills/skill_registry.py` 头部注释）：
+
+1. `SKILL.md` 标准卡片（Agent Skills 规范，YAML frontmatter 提供 `name` / `description`）
+2. dsh 技能包布局（`<dir>/plugins/<plugin>/skills/<skill>/SKILL.md` 及 `<dir>/<skill>/SKILL.md`）
+3. Python AgentSkill（继承 `nuwa_core.skills.agent_skills.AgentSkill`）
+
+注入 prompt 时只放 `name + description`（单条最长 500 字符），正文仅在模型输出 `<skill>name</skill>` 标记时按需读取。
+
+默认扫描目录（`SkillRegistry.DEFAULT_SKILLS_DIRS`）：`skills/`、`data/nuwa/skills/`、`~/.dsh/skills/`。Web 服务的注册表单例另按配置构造为 `<data_dir>/<project_name>/skills/` 与仓库 `skills/`。启停状态保存在数据目录的 JSON 文件中。
+
+仓库自带技能：`skills/find-skills`、`skills/multi-search-engine`、`skills/find-skills-0.1.0`。
+
+- 实现说明：`nuwa_core/skills/README.md`（若存在）
+- 使用指南：`docs/AgentSkills使用指南.md`
+
+## 配置说明
+
+`config/config.yaml` 的主要段落（以现有文件为准）：
+
+| 段落 | 关键字段 |
+| --- | --- |
+| LLM | `llm_base_url`、`llm_api_key`、`llm_model_name`、`llm_temperature`、`llm_max_tokens` |
+| 生物节律 | `energy_recovery_rate`、`energy_consumption_base`、`energy_consumption_system`、`energy_critical_threshold` |
+| 记忆 | `memory_ttl_days`、`memory_max_retrieval`、`memory_emotion_weight` |
+| 缓存 | `cache_enabled`、`cache_ttl`、`cache_vector_maxsize`、`cache_response_maxsize`、`cache_memory_maxsize`、`cache_state_maxsize` |
+| 内存优化 | `memory_history_max`、`memory_warning_mb`、`memory_critical_mb`、`memory_cleanup_interval` |
+| 状态与梦境 | `state_save_interval`、`state_file_name`、`dream_interval`、`dream_batch_size` |
+| 主动对话 | `active_dialogue_cooldown`、`social_hunger_threshold`、`active_trigger_probability` |
+| 项目路径 | `project_name`、`data_dir`、`model_dir` |
+| 渠道 | `channels.feishu`（现有配置启用）、`channels.dingtalk` / `channels.wecom`（注释示例） |
+| Web 服务 | `server.host`、`server.port`、`server.auth_token` |
+
+环境变量覆盖（按代码实际读取）：
+
+- Web 服务：`NUWA_SERVER_HOST`、`NUWA_SERVER_PORT`、`NUWA_AUTH_TOKEN`（`nuwa_server/service.py`）
+- WebSocket / 指标：`NUWA_WS_HOST`、`NUWA_WS_PORT`、`NUWA_METRICS_PORT`、`NUWA_METRICS_HOST`（`server_async.py`）
+- 日志级别：`NUWA_LOG_LEVEL`（`nuwa_core/logging_config.py`）
+- 向量后端选择：`NUWA_VECTOR_BACKEND`（`nuwa_core/memory_cortex.py`，当前仅实现了 zvec）
+- 技能注册表数据目录：`NUWA_DATA_DIR`（`nuwa_core/skills/skill_registry.py`）
+- `NuwaConfig.from_env()` 支持用 `NUWA_` 前缀覆盖任意配置键（如 `NUWA_LLM_BASE_URL`），但需显式调用，并非所有入口都经过它
+
+> 仓库中的 `config/config.yaml` 含占位凭据与第三方网关地址，部署前必须替换；不要提交真实密钥。
+
+## 测试
+
+根目录回归脚本：
+
+```bash
+pytest test_web_server.py -q                 # Web API / SSE / 会话 / 鉴权 / uptime 语义
+pytest test_skill_registry_compat.py -q      # 三源技能合并与渐进式披露
+pytest test_graph_passthrough.py -q          # 图记忆透传与访问计数同步
+python test_consolidation.py                 # 记忆巩固
+python test_dream_e2e.py                     # 梦境全流程（Mock LLM）
+python test_emotion_dynamics.py              # 情绪动力学
+python test_persona_merge.py                 # 人格合并
+python test_vector_store.py                  # zvec 存储接口
+```
+
+`tests/` 分层测试（`pyproject.toml` 将 `testpaths` 设为 `tests`，故 `pytest` 默认只收集此目录）：
+
+```bash
+pytest tests/unit -q
+pytest tests/integration -q
+pytest tests/performance -q
+```
+
+`tests/run_real_llm_test.py` 需要真实 LLM，默认不在常规回归中运行。一次性诊断脚本（如 `test_config.py`、`test_core.py`、`verify_vector_fix.py` 等）已删除：其中 `test_config.py` 会直接改写真实配置文件。
+
+## 部署
+
+`docker-compose.yml` 编排：核心服务 + Prometheus + Grafana + Node Exporter。
+
+```bash
+docker compose up -d --build
+docker compose logs -f nuwa-core
+docker compose down
+```
+
+镜像暴露 8766（WebSocket）、8080（指标 JSON）、8081（Prometheus 格式指标）；Prometheus 在 9090，Grafana 在 3000，Node Exporter 在 9100。
+
+Dockerfile **不打包 `nuwa_server/` 与 `frontend/`**，容器启动命令是 `python server_async.py`，因此 Compose 默认不提供 WebUI。需要面板时请在宿主机运行 `python run_server.py`，或自行改造镜像并映射 9119 端口。
+
+挂载卷：`./data`、`./logs`、`./management-scripts/scripts/data/nuwa`、`./config/prometheus.yml`、`./monitoring/grafana/`。
+
+## 开发指南
+
+前端开发模式（API 代理到 9119）：
+
+```bash
+cd frontend
+npm install
+npm run dev            # http://127.0.0.1:5173
+npm run build          # tsc --noEmit && vite build，产物写入 nuwa_server/static/dist/
+```
+
+后端保持 `python run_server.py --no-browser` 运行；修改前端源码后需重新 `npm run build`。
+
+新增技能：在 `skills/` 下创建 `<name>/SKILL.md`，带 YAML frontmatter（`name`、`description`），正文即按需加载的技能内容。
+
+新增测试：Web API 用例放入 `test_web_server.py`；核心算法不变量放入 `tests/unit/` 或根目录对应回归脚本。
+
+## 已知限制
+
+- **`main_async.py` 依赖检查过时**：仍检查 LanceDB（`pyarrow` / `lancedb`），与实际 zvec 存储不符，会误报缺失依赖。
+- **可选依赖降级**：zvec、sentence-transformers、openai SDK、prometheus-client、psutil 缺失时以日志告警降级；此时向量召回、embedding、LLM 调用、指标等功能不可用。
+- **WebUI 不在 Docker 镜像内**：见"部署"。
+- **配置写入立即生效但内核不热重载**：`PUT /api/config` 会覆盖 `config/config.yaml`，已创建的内核单例不会重新读取，需重启服务。
+- **模块接入程度不一**：黎曼语义场、PPO 控制器、Q-learning 自我进化各有实现与测试，但并非都处于 `process_input` 主链路的必经路径上；部分为可独立调用的实验模块。
+- **项目为实验性原型**：API、内部状态字段与技能格式仍可能调整。
+
+## 文档与许可
+
+- `docs/README.md`：文档索引
+- `docs/架构演进方案.md`：记忆巩固、梦境与人格演化设计
+- `docs/自检报告.md`、`docs/部署总结.md`：历史验证与部署记录
+- `docs/AgentSkills使用指南.md`、`docs/自我进化使用指南.md`、`docs/自适应PID使用指南.md`、`docs/黎曼几何语义场使用指南.md`：模块说明
+- `config/config_example.yaml`：配置参考
+
+`LICENSE` 文件为 Apache License 2.0，`pyproject.toml` 的许可证元数据与之一致。

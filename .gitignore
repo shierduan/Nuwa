@@ -1,0 +1,85 @@
+# 依赖目录
+# node_modules/ 已移除（前端已分离到 123 项目）
+libs/
+lib/
+
+# Python缓存
+__pycache__/
+*.pyc
+
+# 日志文件
+*.log
+nuwa.log
+
+# 测试数据
+test_data/
+test/
+data/
+
+# 构建输出
+dist/
+build/
+
+# 环境配置文件
+.env
+.env.local
+.env.*.local
+
+# IDE配置
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.trae/
+
+# 临时文件
+*.tmp
+*.temp
+*.bak
+.DS_Store
+
+# 内存数据文件
+*.lance/
+
+# 分析报告
+CODE_ANALYSIS.md
+NUWA_CORE_ANALYSIS.md
+
+# 测试脚本
+inject_test_memories.py
+delete_memories.py
+
+# Windows系统文件
+Thumbs.db
+
+# 模型文件 - 本地下载的 embedding 模型，体积大，运行时应按需下载，不入库
+models/
+
+# 本地配置（含真实 API 密钥，勿提交；保留 config.yaml 作为默认模板）
+config/config.local.yaml
+
+# 运行时锁文件
+nuwa.lock
+.clawhub/
+
+# 工具缓存
+.ruff_cache/
+
+# 日志目录
+logs/
+
+# 其他
+*.zip
+*.rar
+*.7z
+*.tar.gz
+*.tar.bz2
+
+# 前端依赖与本地运行产物（不入库）
+frontend/node_modules/
+frontend/dist/
+.pytest_cache/
+.resultverify/
+.workbuddy/
+参考项目代码/

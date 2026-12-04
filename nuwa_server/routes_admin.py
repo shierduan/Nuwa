@@ -1,0 +1,397 @@
+"""
+管理面板 API 路由
+==================
+
+参考 Hermes Dashboard 的面板划分（功能模型，代码原创）：
+状态 / 记忆 / 配置 / 日志 / 用量分析 / 定时任务。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from . import service
+from .storage import estimate_tokens
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api")
+
+_SAFE_LOG_NAME = re.compile(r"^[\w\-.]+\.log$")
+
+
+def _format_uptime(seconds: int) -> str:
+    """把运行时长格式化为可读提示（天/小时/分/秒）"""
+    seconds = max(0, int(seconds))
+    days, remainder = divmod(seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, secs = divmod(remainder, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}天")
+    if hours:
+        parts.append(f"{hours}小时")
+    if minutes:
+        parts.append(f"{minutes}分")
+    if secs or not parts:
+        parts.append(f"{secs}秒")
+    return "".join(parts)
+
+
+# ======================================================================
+# 状态面板
+# ======================================================================
+
+@router.get("/status")
+async def get_status() -> Dict[str, Any]:
+    """内核实时状态：能量/熵/亲密度/驱动力/13维情绪 + 技能注册表摘要"""
+    data: Dict[str, Any] = {"kernel": None, "skills": {}, "sessions": {}}
+    try:
+        kernel = service.get_kernel()
+        snapshot = kernel._get_state_snapshot()
+        uptime_seconds = service.kernel_uptime_seconds()
+        data["kernel"] = {
+            "available": True,
+            "llm_available": bool(getattr(kernel, "_llm_available", False)),
+            "model": kernel.model_name,
+            "base_url": kernel.base_url,
+            "state": snapshot,
+            "project": kernel.project_name,
+            "uptime_seconds": uptime_seconds,
+            "uptime_hint": _format_uptime(uptime_seconds),
+            "last_interaction_timestamp": getattr(kernel.state, "last_interaction_timestamp", None),
+        }
+    except Exception as e:
+        logger.exception("获取内核状态失败")
+        data["kernel"] = {"available": False, "error": str(e)}
+    try:
+        from nuwa_core.skills.kernel_bridge import registry_status
+        data["skills"] = registry_status(service.get_skill_registry())
+    except Exception as e:
+        data["skills"] = {"available": False, "error": str(e)}
+    try:
+        store = service.get_session_store()
+        data["sessions"] = {"recent": await store.list_sessions(limit=20)}
+    except Exception as e:
+        data["sessions"] = {"error": str(e)}
+    return data
+
+
+# ======================================================================
+# 记忆面板
+# ======================================================================
+
+@router.get("/memory/graph")
+async def memory_graph(limit: int = Query(300, ge=1, le=1000)) -> Dict[str, Any]:
+    """记忆图可视化数据（节点 / 边 / 社区 / 统计）。
+
+    记忆系统不可用或导出异常时返回 ``{"available": false, "reason": ...}``，
+    不向调用方抛出异常。注意本静态路由需注册在 ``/memory`` 之前。
+    """
+    try:
+        kernel = service.get_kernel()
+        cortex = getattr(kernel, "memory_cortex", None)
+        if cortex is None:
+            return {"available": False, "reason": "记忆系统不可用"}
+        export_fn = getattr(cortex, "export_graph", None)
+        if not callable(export_fn):
+            return {"available": False, "reason": "当前记忆系统不支持图导出"}
+        data = export_fn(limit=limit)
+        if not isinstance(data, dict):
+            return {"available": False, "reason": "图导出返回结构异常"}
+        return data
+    except Exception as e:
+        logger.exception("记忆图导出失败")
+        return {"available": False, "reason": f"记忆图导出失败: {e}"}
+
+
+@router.get("/memory/{memory_id}/trajectory")
+async def memory_trajectory(memory_id: str) -> Dict[str, Any]:
+    """获取单条记忆的演化轨迹（从根节点到目标节点的路径）。"""
+    try:
+        kernel = service.get_kernel()
+        cortex = getattr(kernel, "memory_cortex", None)
+        if cortex is None:
+            raise HTTPException(503, "记忆系统不可用")
+        trajectory_fn = getattr(cortex, "get_memory_trajectory", None)
+        if not callable(trajectory_fn):
+            raise HTTPException(503, "当前记忆系统不支持轨迹查询")
+        trajectory = trajectory_fn(memory_id) or []
+        if not trajectory:
+            raise HTTPException(404, f"未找到记忆 {memory_id} 的轨迹")
+        return {"memory_id": memory_id, "trajectory": trajectory}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("获取记忆轨迹失败")
+        raise HTTPException(500, f"获取记忆轨迹失败: {e}")
+
+
+@router.get("/memory")
+async def search_memory(
+    query: str = Query("", description="检索词，空则返回最近记忆"),
+    top_k: int = Query(10, ge=1, le=50),
+) -> Dict[str, Any]:
+    """语义检索记忆（复用内核记忆皮层：图增强 + 情绪加权）"""
+    kernel = service.get_kernel()
+    cortex = getattr(kernel, "memory_cortex", None)
+    if cortex is None:
+        raise HTTPException(503, "记忆系统不可用")
+    try:
+        if query.strip():
+            if hasattr(cortex, "enhanced_recall"):
+                memories = cortex.enhanced_recall(query.strip(), top_k=top_k)
+            elif hasattr(cortex, "retrieve_memory"):
+                memories = cortex.retrieve_memory(query.strip(), top_k=top_k)
+            else:
+                memories = cortex.get_recent_memories(limit=top_k)
+        else:
+            memories = cortex.get_recent_memories(limit=top_k) if hasattr(cortex, "get_recent_memories") else []
+        return {"memories": memories or [], "query": query}
+    except Exception as e:
+        logger.exception("记忆检索失败")
+        raise HTTPException(500, f"记忆检索失败: {e}")
+
+
+# ======================================================================
+# 配置面板
+# ======================================================================
+
+@router.get("/config")
+async def get_config() -> Dict[str, Any]:
+    """读取 config.yaml 全量内容（表单式编辑器数据源）"""
+    return {"config": service.get_config(), "path": str(service._project_root() / "config" / "config.yaml")}
+
+
+class ConfigSaveRequest(BaseModel):
+    config: Dict[str, Any]
+
+
+@router.put("/config")
+async def put_config(req: ConfigSaveRequest) -> Dict[str, Any]:
+    """保存 config.yaml（下次会话/服务重启生效）"""
+    if not service.save_config(req.config):
+        raise HTTPException(500, "保存失败，请检查配置格式")
+    return {"ok": True}
+
+
+# ======================================================================
+# 日志面板
+# ======================================================================
+
+def _log_files() -> List[Path]:
+    logs_dir = service._project_root() / "logs"
+    if logs_dir.is_dir():
+        return sorted(logs_dir.glob("*.log"))
+    return []
+
+
+@router.get("/logs/files")
+async def list_log_files() -> Dict[str, Any]:
+    return {"files": [f.name for f in _log_files()]}
+
+
+@router.get("/logs")
+async def read_logs(
+    file: str = Query("nuwa.log"),
+    level: str = Query("ALL"),
+    lines: int = Query(200, ge=10, le=1000),
+    tail: bool = Query(False, description="返回文件末尾"),
+) -> Dict[str, Any]:
+    """读取日志文件（按级别过滤，返回末尾 N 行）"""
+    if not _SAFE_LOG_NAME.match(file):
+        raise HTTPException(400, "非法日志文件名")
+    path = service._project_root() / "logs" / file
+    if not path.exists():
+        return {"file": file, "lines": [], "note": "日志文件不存在"}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise HTTPException(500, f"读取日志失败: {e}")
+    all_lines = text.splitlines()
+    picked = all_lines if not tail else all_lines[-lines:]
+    if level != "ALL":
+        picked = [ln for ln in picked if f"| {level.upper()} |" in ln or f" - {level.upper()} - " in ln]
+    return {"file": file, "lines": picked[-lines:]}
+
+
+# ======================================================================
+# 用量分析面板
+# ======================================================================
+
+@router.get("/analytics")
+async def get_analytics(days: int = Query(30, ge=1, le=365)) -> Dict[str, Any]:
+    store = service.get_session_store()
+    return await store.analytics(days=days)
+
+
+# ======================================================================
+# 定时任务面板
+# ======================================================================
+
+class CronJob(BaseModel):
+    name: str
+    prompt: str
+    interval_seconds: int = 3600
+    enabled: bool = True
+
+
+class CronStore:
+    """轻量定时任务：JSON 持久化 + asyncio 循环调度（无额外依赖）"""
+
+    def __init__(self, state_path: Path):
+        self.state_path = state_path
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.jobs: List[Dict[str, Any]] = []
+        self._last_run: Dict[str, float] = {}
+        self._results: Dict[str, str] = {}
+        self._task: Optional[asyncio.Task] = None
+        self._load()
+
+    def _load(self) -> None:
+        import json
+        try:
+            if self.state_path.exists():
+                data = json.loads(self.state_path.read_text(encoding="utf-8"))
+                self.jobs = data.get("jobs", [])
+                self._results = data.get("results", {})
+        except Exception as e:
+            logger.warning("CronStore 读取失败: %s", e)
+
+    def _persist(self) -> None:
+        import json
+        self.state_path.write_text(json.dumps({
+            "jobs": self.jobs, "results": self._results,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def list_jobs(self) -> List[Dict[str, Any]]:
+        return [dict(j, last_result=self._results.get(j["id"], "")) for j in self.jobs]
+
+    def add(self, job: CronJob) -> Dict[str, Any]:
+        import uuid
+        item = {
+            "id": uuid.uuid4().hex[:10],
+            "name": job.name,
+            "prompt": job.prompt,
+            "interval_seconds": max(60, job.interval_seconds),
+            "enabled": job.enabled,
+            "created_at": time.time(),
+        }
+        self.jobs.append(item)
+        self._persist()
+        return item
+
+    def set_enabled(self, job_id: str, enabled: bool) -> bool:
+        for j in self.jobs:
+            if j["id"] == job_id:
+                j["enabled"] = enabled
+                self._persist()
+                return True
+        return False
+
+    def delete(self, job_id: str) -> bool:
+        before = len(self.jobs)
+        self.jobs = [j for j in self.jobs if j["id"] != job_id]
+        if len(self.jobs) != before:
+            self._persist()
+            return True
+        return False
+
+    async def run_once(self, job_id: str) -> Dict[str, Any]:
+        job = next((j for j in self.jobs if j["id"] == job_id), None)
+        if job is None:
+            raise HTTPException(404, "任务不存在")
+        reply = await self._execute_prompt(job["prompt"])
+        self._results[job_id] = reply
+        self._persist()
+        return {"id": job_id, "reply": reply}
+
+    async def _execute_prompt(self, prompt: str) -> str:
+        """执行任务 prompt：走内核对话（技能指令由内核注入）"""
+        try:
+            kernel = service.get_kernel()
+            result = await kernel.process_input(prompt, system_instruction="[定时任务] 请完成以下事项并给出简要结论。")
+            return result.get("reply", "")
+        except Exception as e:
+            logger.exception("定时任务执行失败")
+            return f"[任务执行失败: {e}]"
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                now = time.time()
+                for job in list(self.jobs):
+                    if not job.get("enabled"):
+                        continue
+                    last = self._last_run.get(job["id"], 0)
+                    if now - last >= job["interval_seconds"]:
+                        self._last_run[job["id"]] = now
+                        reply = await self._execute_prompt(job["prompt"])
+                        self._results[job["id"]] = reply
+                        self._persist()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("定时任务循环异常")
+            await asyncio.sleep(30)
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._loop())
+
+    def stop(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+
+
+_cron: Optional[CronStore] = None
+
+
+def get_cron_store() -> CronStore:
+    global _cron
+    if _cron is None:
+        base = Path(service.get_config().get("data_dir", "data")) / "nuwa" / "web"
+        _cron = CronStore(base / "cron.json")
+    return _cron
+
+
+@router.get("/cron")
+async def list_cron() -> Dict[str, Any]:
+    return {"jobs": get_cron_store().list_jobs()}
+
+
+@router.post("/cron")
+async def create_cron(job: CronJob) -> Dict[str, Any]:
+    return get_cron_store().add(job)
+
+
+@router.put("/cron/{job_id}")
+async def toggle_cron(job_id: str, enabled: bool) -> Dict[str, Any]:
+    if not get_cron_store().set_enabled(job_id, enabled):
+        raise HTTPException(404, "任务不存在")
+    return {"ok": True, "enabled": enabled}
+
+
+@router.delete("/cron/{job_id}")
+async def delete_cron(job_id: str) -> Dict[str, Any]:
+    if not get_cron_store().delete(job_id):
+        raise HTTPException(404, "任务不存在")
+    return {"ok": True}
+
+
+@router.post("/cron/{job_id}/run")
+async def run_cron(job_id: str) -> Dict[str, Any]:
+    return await get_cron_store().run_once(job_id)
+
+
+async def record_message_tokens(store, sid: str, role: str, content: str, **extra) -> None:
+    """统一的消息落库入口（token 估算）"""
+    await store.add_message(sid, role, content, tokens=estimate_tokens(content), **extra)
