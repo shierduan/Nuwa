@@ -148,14 +148,19 @@ export const SkillsPanel: React.FC = () => {
   const [skills, setSkills] = React.useState<SkillInfo[]>([]);
   const [dirs, setDirs] = React.useState<string[]>([]);
   const [conflicts, setConflicts] = React.useState<any[]>([]);
+  const [loadErrors, setLoadErrors] = React.useState<{ path: string; stage: string; error: string }[]>([]);
   const [detail, setDetail] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(true);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await api.get<{ skills: SkillInfo[]; dirs: string[]; conflicts: any[] }>("/api/skills");
+      const r = await api.get<{
+        skills: SkillInfo[]; dirs: string[]; conflicts: any[];
+        errors?: { path: string; stage: string; error: string }[];
+      }>("/api/skills");
       setSkills(r.skills); setDirs(r.dirs); setConflicts(r.conflicts || []);
+      setLoadErrors(r.errors || []);
     } catch (e: any) { toast(e.message, "err"); }
     setLoading(false);
   }, []);
@@ -229,6 +234,25 @@ export const SkillsPanel: React.FC = () => {
           )}
         </div>
       </SettingsCard>
+
+      {/* 加载失败的技能：此前这些失败只写后端日志，面板不可见 */}
+      {loadErrors.length > 0 && (
+        <SettingsCard title="加载失败的技能" sub={`${loadErrors.length} 个技能未能注册`}>
+          <div className="space-y-2">
+            {loadErrors.map((e, i) => (
+              <div key={`${e.path}-${i}`} className="p-3 rounded-lg"
+                style={{ background: "var(--nwa-red-50, rgba(239,68,68,0.08))", border: "1px solid var(--nwa-border-l2)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium truncate"
+                    style={{ fontFamily: "var(--nwa-font-mono)", color: "var(--nwa-label-primary)" }}>{e.path}</span>
+                  <Badge tone="red">{e.stage}</Badge>
+                </div>
+                <p className="text-[11px] mt-1 break-all" style={{ color: "var(--nwa-red-600)" }}>{e.error}</p>
+              </div>
+            ))}
+          </div>
+        </SettingsCard>
+      )}
 
       {/* 技能详情 */}
       {detail && (

@@ -56,9 +56,8 @@ from .riemannian_semantic_field import (
 )
 from .self_evolution_state import SelfEvolutionState
 
-# 导入 AgentSkills
-from .skills.skill_manager import execute_skill as execute_skill_async
-from .skills.skill_manager import find_skill, get_skill_manager
+# 技能管理器在 process_input 中按需导入并由内核自持实例，
+# 不再依赖 skill_manager 的模块级便捷函数（它们走全局单例）。
 
 # 导入技能系统
 from .skills.workspace import (
@@ -317,6 +316,10 @@ class NuwaKernelAsync:
         self.skills_enabled = True  # 启用技能系统
         self.skills_dir = os.path.join(data_dir, project_name, "skills")
         os.makedirs(self.skills_dir, exist_ok=True)
+        # 技能管理器实例（懒创建，见 process_input）。
+        # 不再使用模块级 get_skill_manager() 全局单例，避免配置的 skills_dir 失效
+        # 以及多内核实例互相覆盖。
+        self._skill_manager = None
         logger.info("技能系统已初始化，技能目录: %s", self.skills_dir)
 
         # 18. AgentSkills 初始化
@@ -670,11 +673,17 @@ class NuwaKernelAsync:
         matched_skill = None
 
         try:
-            # 使用统一的技能管理器
-            get_skill_manager(self.skills_dir)
+            # 使用内核自持的技能管理器实例。
+            # 历史缺陷：此处曾调用 get_skill_manager(self.skills_dir) 却丢弃返回值，
+            # 随后 find_skill/execute_skill 走模块级便捷函数 → get_skill_manager() 无参
+            # 调用 → 命中全局单例（默认扫描 cwd/skills 与 cwd/data/nuwa/skills），
+            # 导致配置的 skills_dir 可能完全不生效，且多个内核实例会互相覆盖单例。
+            if self._skill_manager is None:
+                from .skills.skill_manager import SkillManager
+                self._skill_manager = SkillManager([self.skills_dir, "skills"])
 
             # 查找匹配的技能
-            matched_skill = find_skill(user_input)
+            matched_skill = self._skill_manager.find_skill(user_input)
 
             if matched_skill:
                 logger.info("匹配到技能: %s", getattr(matched_skill, "name", None) or (matched_skill.get("name") if isinstance(matched_skill, dict) else matched_skill))
@@ -688,7 +697,7 @@ class NuwaKernelAsync:
                 }
 
                 # 执行技能
-                skill_result = await execute_skill_async(matched_skill, user_input, emotion_state, memory_context)
+                skill_result = await self._skill_manager.execute_skill(matched_skill, user_input, emotion_state, memory_context)
         except Exception as e:
             logger.exception("调用技能失败: %s", e)
 

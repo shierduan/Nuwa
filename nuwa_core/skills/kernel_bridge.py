@@ -57,6 +57,12 @@ def build_skill_instruction(skill_name: str, registry: Any) -> Optional[str]:
     skill = registry.get_skill(skill_name)
     if skill is None or not skill.enabled:
         return None
+    # 依赖未满足的技能不应被注入正文（模型显式请求时同样拦截）
+    if getattr(skill, "eligible", True) is False:
+        return None
+    # 技能声明禁止模型自动调用时，拒绝注入正文
+    if (getattr(skill, "metadata", None) or {}).get("disable_model_invocation"):
+        return None
     body = registry.load_body(skill_name)
     if not body:
         return None
@@ -94,7 +100,7 @@ def skill_loop_turn(
 def registry_status(registry: Any) -> Dict[str, Any]:
     """注册表状态摘要（供管理面板展示）"""
     if registry is None:
-        return {"available": False, "total": 0, "enabled": 0, "sources": {}, "conflicts": []}
+        return {"available": False, "total": 0, "enabled": 0, "sources": {}, "conflicts": [], "errors": []}
     catalog = registry.list_catalog()
     sources: Dict[str, int] = {}
     for entry in catalog:
@@ -105,4 +111,6 @@ def registry_status(registry: Any) -> Dict[str, Any]:
         "enabled": sum(1 for e in catalog if e["enabled"]),
         "sources": sources,
         "conflicts": registry.get_conflicts(),
+        # 加载失败的技能（导入/实例化/读取 SKILL.md 失败）
+        "errors": registry.get_errors() if hasattr(registry, "get_errors") else [],
     }

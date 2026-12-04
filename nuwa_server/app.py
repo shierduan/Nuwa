@@ -266,11 +266,13 @@ async def list_skills(
 ) -> Dict[str, Any]:
     registry = service.get_skill_registry()
     if registry is None:
-        return {"skills": [], "dirs": [], "conflicts": [], "note": "技能注册表不可用"}
+        return {"skills": [], "dirs": [], "conflicts": [], "errors": [], "note": "技能注册表不可用"}
     return {
         "skills": registry.list_catalog(include_disabled=include_disabled),
         "dirs": [str(d) for d in registry.skills_dirs],
         "conflicts": registry.get_conflicts(),
+        # 加载失败的技能：此前只写日志，面板不可见
+        "errors": registry.get_errors() if hasattr(registry, "get_errors") else [],
     }
 
 

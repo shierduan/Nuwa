@@ -22,15 +22,16 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
-    from .frontmatter import parse_frontmatter
+    from .frontmatter import parse_frontmatter, resolve_open_claw_metadata
     from .agent_skills import AgentSkill
 except ImportError:  # pragma: no cover - 直接脚本运行时的兜底
-    from nuwa_core.skills.frontmatter import parse_frontmatter
+    from nuwa_core.skills.frontmatter import parse_frontmatter, resolve_open_claw_metadata
     from nuwa_core.skills.agent_skills import AgentSkill
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,11 @@ class RegistrySkill:
     metadata: Dict[str, Any] = field(default_factory=dict)
     enabled: bool = True
     executor: Optional[AgentSkill] = None  # Python 技能的执行器实例
+    # 适用性：frontmatter 声明的 requires-bins / requires-env / os 是否满足。
+    # 不满足时 eligible=False，技能不进 prompt 目录（模型看不到也不会误调用），
+    # 但仍可在管理面板看到并显示缺失项。
+    eligible: bool = True
+    ineligible_reasons: List[str] = field(default_factory=list)
 
     def to_catalog_entry(self) -> Dict[str, Any]:
         """目录条目：仅含摘要信息（渐进式披露第一层）"""
@@ -67,6 +73,8 @@ class RegistrySkill:
             "source": self.source,
             "version": self.version,
             "enabled": self.enabled,
+            "eligible": self.eligible,
+            "ineligible_reasons": list(self.ineligible_reasons),
         }
 
     def to_detail(self) -> Dict[str, Any]:
@@ -79,6 +87,8 @@ class RegistrySkill:
             "version": self.version,
             "metadata": self.metadata,
             "enabled": self.enabled,
+            "eligible": self.eligible,
+            "ineligible_reasons": list(self.ineligible_reasons),
             "body": self.body,
         }
 
@@ -114,6 +124,9 @@ class SkillRegistry:
         self._skills: Dict[str, RegistrySkill] = {}
         self._conflicts: List[Dict[str, str]] = []
         self._states: Dict[str, bool] = {}
+        # 加载失败记录：此前这些失败只写日志，管理面板（/api/skills）完全不可见，
+        # 用户无法得知插件为何没生效。结构：{path, stage, error}
+        self._errors: List[Dict[str, str]] = []
         self.reload()
 
     # ------------------------------------------------------------------
@@ -124,10 +137,21 @@ class SkillRegistry:
         """重新扫描全部技能目录并重建注册表"""
         self._skills = {}
         self._conflicts = []
+        self._errors = []
         self._load_states()
         for d in self.skills_dirs:
             self._scan_directory(d)
         logger.info("SkillRegistry: 已注册 %d 个技能 (%s)", len(self._skills), ", ".join(sorted(self._skills)))
+        if self._errors:
+            logger.warning("SkillRegistry: %d 个技能加载失败", len(self._errors))
+
+    def get_errors(self) -> List[Dict[str, str]]:
+        """返回加载失败记录，供管理面板展示"""
+        return list(self._errors)
+
+    def _record_error(self, path: str, stage: str, error: str) -> None:
+        """记录一次技能加载失败"""
+        self._errors.append({"path": path, "stage": stage, "error": str(error)})
 
     def _scan_directory(self, root: Path) -> None:
         """扫描单个技能根目录：标准布局 + dsh 插件布局 + Python 技能"""
@@ -160,6 +184,7 @@ class SkillRegistry:
             raw = skill_md.read_text(encoding="utf-8")
         except OSError as e:
             logger.warning("SkillRegistry: 读取 %s 失败: %s", skill_md, e)
+            self._record_error(str(skill_md), "read_skill_md", e)
             return
         meta = parse_frontmatter(raw)
         name = meta.get("name") or skill_dir.name
@@ -175,6 +200,17 @@ class SkillRegistry:
         if meta.get("allowed-tools"):
             metadata["allowed_tools"] = [t.strip() for t in meta["allowed-tools"].split(",")]
 
+        # 依赖与适用性校验（消费 frontmatter 的 requires-* / os 声明）
+        reasons = check_eligibility(meta)
+        if reasons:
+            logger.warning("SkillRegistry: 技能 %s 当前不适用: %s", name, "; ".join(reasons))
+
+        # 调用策略（此前解析结果无人消费，模型可无视声明自动调用技能）
+        if meta.get("disable-model-invocation", "").lower() == "true":
+            metadata["disable_model_invocation"] = True
+        if meta.get("user-invocable", "").lower() == "false":
+            metadata["user_invocable"] = False
+
         self._register(RegistrySkill(
             name=name,
             description=description,
@@ -183,6 +219,8 @@ class SkillRegistry:
             body=body,
             version=version,
             metadata=metadata,
+            eligible=not reasons,
+            ineligible_reasons=reasons,
         ))
 
     def _register_python_skill(self, pkg_dir: Path) -> None:
@@ -197,6 +235,7 @@ class SkillRegistry:
             mod = importlib.import_module(rel)
         except Exception as e:
             logger.warning("SkillRegistry: 导入 Python 技能 %s 失败: %s", rel, e)
+            self._record_error(str(pkg_dir), "import_module", e)
             return
         for attr in dir(mod):
             obj = getattr(mod, attr)
@@ -205,6 +244,7 @@ class SkillRegistry:
                     instance = obj()
                 except Exception as e:
                     logger.warning("SkillRegistry: 实例化 %s.%s 失败: %s", rel, attr, e)
+                    self._record_error(f"{pkg_dir}:{attr}", "instantiate", e)
                     continue
                 self._register(RegistrySkill(
                     name=instance.name,
@@ -246,6 +286,10 @@ class SkillRegistry:
         skill = self._skills.get(name)
         if skill is None or not skill.enabled:
             return None
+        if not skill.eligible:
+            logger.warning("SkillRegistry: 技能 %s 当前不适用，拒绝加载正文: %s",
+                           name, "; ".join(skill.ineligible_reasons))
+            return None
         if skill.body is None and skill.path:
             try:
                 raw = Path(skill.path).read_text(encoding="utf-8")
@@ -259,8 +303,12 @@ class SkillRegistry:
         return skill.body
 
     def catalog_for_prompt(self) -> str:
-        """生成注入系统提示的技能目录文本块（仅启用的技能，节省 token）"""
-        entries = [s for s in self._skills.values() if s.enabled]
+        """生成注入系统提示的技能目录文本块（仅启用且适用的技能，节省 token）
+
+        不适用的技能（依赖未满足）不进目录：模型看不到就不会误调用。
+        它们仍可通过 list_catalog() 在管理面板中看到，并附带缺失原因。
+        """
+        entries = [s for s in self._skills.values() if s.enabled and s.eligible]
         if not entries:
             return ""
         lines = ["可用技能目录（通过 skill 工具按名称加载完整指令）:"]
@@ -330,3 +378,66 @@ def _strip_frontmatter(raw: str) -> str:
         if len(parts) >= 3:
             return parts[2].strip()
     return raw.strip()
+
+
+def check_eligibility(frontmatter: Dict[str, str]) -> List[str]:
+    """按 frontmatter 声明校验技能在本机是否适用，返回不满足的原因列表。
+
+    此前 frontmatter.py 已能解析 requires-bins / requires-any-bins / requires-env /
+    requires-config / os，但解析结果无人消费——声明需要某可执行文件的技能即使系统
+    没有也会被注册，直到调用时才失败。这里在注册期就判定，不满足则不进 prompt 目录。
+
+    Returns:
+        不满足的原因列表；空列表表示适用。
+    """
+    reasons: List[str] = []
+    meta = resolve_open_claw_metadata(frontmatter)
+    if meta is None:
+        return reasons
+
+    # 平台校验（os 字段，逗号分隔；常见值 linux/darwin/win32）
+    if meta.os:
+        current = {"win32": "win32", "windows": "win32"}.get(
+            os.sys.platform, os.sys.platform
+        )
+        normalized = [o.strip().lower() for o in meta.os if o.strip()]
+        aliases = {"windows": "win32", "macos": "darwin", "mac": "darwin", "linux": "linux"}
+        accepted = {aliases.get(o, o) for o in normalized}
+        if current not in accepted:
+            reasons.append(f"平台不匹配：需要 {sorted(accepted)}，当前 {current}")
+
+    requires = meta.requires or {}
+
+    # 必需可执行文件（全部满足）
+    bins = requires.get("bins") or []
+    missing_bins = [b for b in bins if b and not shutil.which(b)]
+    if missing_bins:
+        reasons.append(f"缺少可执行文件：{', '.join(missing_bins)}")
+
+    # 任一可执行文件（满足其一即可）
+    any_bins = requires.get("anyBins") or []
+    if any_bins and not any(shutil.which(b) for b in any_bins if b):
+        reasons.append(f"缺少可执行文件（需其一）：{', '.join(any_bins)}")
+
+    # 必需环境变量
+    env_keys = requires.get("env") or []
+    missing_env = [k for k in env_keys if k and not os.environ.get(k)]
+    if missing_env:
+        reasons.append(f"缺少环境变量：{', '.join(missing_env)}")
+
+    # 必需配置项（检查 config.yaml 是否含该键）
+    config_keys = requires.get("config") or []
+    if config_keys:
+        try:
+            import yaml  # 局部导入：仅在有 requires-config 时需要
+            cfg_path = Path("config") / "config.yaml"
+            cfg: Dict[str, Any] = {}
+            if cfg_path.is_file():
+                cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            missing_cfg = [k for k in config_keys if k and k not in cfg]
+            if missing_cfg:
+                reasons.append(f"缺少配置项：{', '.join(missing_cfg)}")
+        except Exception as e:  # noqa: BLE001 - 配置读取失败不应阻断注册
+            logger.warning("SkillRegistry: 校验 requires-config 失败: %s", e)
+
+    return reasons
