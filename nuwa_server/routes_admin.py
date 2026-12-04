@@ -234,6 +234,24 @@ async def get_analytics(days: int = Query(30, ge=1, le=365)) -> Dict[str, Any]:
 
 
 # ======================================================================
+# 技能执行审计
+# ======================================================================
+
+@router.get("/audit")
+async def get_audit(limit: int = Query(100, ge=1, le=1000)) -> Dict[str, Any]:
+    """技能执行审计记录（最新在前）
+
+    用于追溯"哪些技能被谁触发、结果如何"，是授权层建设的基础。
+    """
+    try:
+        kernel = service.get_kernel()
+        return {"entries": kernel._audit.read(limit=limit)}
+    except Exception as e:
+        logger.exception("读取审计日志失败")
+        return {"entries": [], "error": str(e)}
+
+
+# ======================================================================
 # 定时任务面板
 # ======================================================================
 
@@ -315,10 +333,19 @@ class CronStore:
         return {"id": job_id, "reply": reply}
 
     async def _execute_prompt(self, prompt: str) -> str:
-        """执行任务 prompt：走内核对话（技能指令由内核注入）"""
+        """执行任务 prompt：走内核对话
+
+        无人值守来源默认禁止触发技能（allow_skills=False）：技能匹配即执行且无
+        授权确认，clawhub 技能可 subprocess.run，定时任务不应成为不受控执行通道。
+        """
         try:
             kernel = service.get_kernel()
-            result = await kernel.process_input(prompt, system_instruction="[定时任务] 请完成以下事项并给出简要结论。")
+            result = await kernel.process_input(
+                prompt,
+                system_instruction="[定时任务] 请完成以下事项并给出简要结论。",
+                allow_skills=False,
+                trigger_source="cron",
+            )
             return result.get("reply", "")
         except Exception as e:
             logger.exception("定时任务执行失败")

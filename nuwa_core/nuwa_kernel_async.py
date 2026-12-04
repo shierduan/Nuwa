@@ -327,6 +327,9 @@ class NuwaKernelAsync:
         # 不再使用模块级 get_skill_manager() 全局单例，避免配置的 skills_dir 失效
         # 以及多内核实例互相覆盖。
         self._skill_manager = None
+        # 技能执行审计（追加式 JSONL）
+        from .audit import get_audit_log
+        self._audit = get_audit_log(data_dir, project_name)
         logger.info("技能系统已初始化，技能目录: %s", self.skills_dir)
 
         # 18. AgentSkills 初始化
@@ -535,6 +538,26 @@ class NuwaKernelAsync:
         return sentences
 
 
+    @staticmethod
+    def _skill_skill_name(skill: Any) -> str:
+        """取技能名（兼容 AgentSkill 实例与 ClawHub 字典）"""
+        if skill is None:
+            return "unknown"
+        name = getattr(skill, "name", None)
+        if name:
+            return str(name)
+        if isinstance(skill, dict):
+            return str(skill.get("name", "unknown"))
+        return "unknown"
+
+    def _audit_skill(self, trigger_source: str, skill: str, query: str,
+                     outcome: str, detail: str = "") -> None:
+        """记录一次技能执行尝试（审计失败不阻断主流程）"""
+        try:
+            self._audit.record(trigger_source, skill, query, outcome, detail)
+        except Exception as e:  # noqa: BLE001 - 审计异常不应影响对话
+            logger.warning("记录技能审计失败: %s", e)
+
     def _read_semantic_field_switch(self) -> bool:
         """读取 enable_semantic_field 配置（默认启用）
 
@@ -644,13 +667,19 @@ class NuwaKernelAsync:
 
     # ==================== 核心处理方法 ====================
 
-    async def process_input(self, user_input: str, system_instruction: Optional[str] = None) -> Dict[str, Any]:
+    async def process_input(self, user_input: str, system_instruction: Optional[str] = None,
+                            allow_skills: bool = True,
+                            trigger_source: str = "user") -> Dict[str, Any]:
         """
         处理用户输入（统一异步版本）
 
         Args:
             user_input: 用户输入
             system_instruction: 系统指令
+            allow_skills: 是否允许本轮触发技能执行。
+                用户对话默认 True；定时任务等无人值守来源应传 False——
+                技能匹配即执行且无授权确认，无人值守时不应放大执行能力。
+            trigger_source: 触发来源标识（user / cron / proactive），仅用于审计。
 
         Returns:
             包含thought, reply, memories, audio等的字典
@@ -707,8 +736,17 @@ class NuwaKernelAsync:
             # 查找匹配的技能
             matched_skill = self._skill_manager.find_skill(user_input)
 
+            if matched_skill and not allow_skills:
+                # 无人值守来源（定时任务等）不允许触发技能：技能匹配即执行且无授权确认，
+                # clawhub 技能可 subprocess.run，放大会形成不受控执行通道。
+                name = self._skill_skill_name(matched_skill)
+                logger.warning("来源 %s 禁止触发技能，已拦截: %s", trigger_source, name)
+                self._audit_skill(trigger_source, name, user_input, "blocked", "来源不允许触发技能")
+                matched_skill = None
+
             if matched_skill:
-                logger.info("匹配到技能: %s", getattr(matched_skill, "name", None) or (matched_skill.get("name") if isinstance(matched_skill, dict) else matched_skill))
+                name = self._skill_skill_name(matched_skill)
+                logger.info("匹配到技能: %s", name)
 
                 # 提取当前情绪状态
                 emotion_state = self.state.emotional_spectrum.copy()
@@ -720,8 +758,14 @@ class NuwaKernelAsync:
 
                 # 执行技能
                 skill_result = await self._skill_manager.execute_skill(matched_skill, user_input, emotion_state, memory_context)
+                self._audit_skill(
+                    trigger_source, name, user_input,
+                    "success" if (skill_result or {}).get("success") else "failed",
+                    str((skill_result or {}).get("message", ""))[:200],
+                )
         except Exception as e:
             logger.exception("调用技能失败: %s", e)
+            self._audit_skill(trigger_source, self._skill_skill_name(matched_skill), user_input, "error", str(e)[:200])
 
         # 7. 处理技能执行结果
         if skill_result and skill_result.get("success"):
