@@ -10,7 +10,6 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).parent))
 
 from nuwa_core.memory_cortex import MemoryCortex
 from nuwa_core.memory_consolidation import MemoryConsolidator, ConsolidationConfig

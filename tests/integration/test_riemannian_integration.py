@@ -19,7 +19,7 @@ from nuwa_core.riemannian_semantic_field import (
     HyperbolicManifold,
     HessianCalculator,
 )
-from nuwa_core.semantic_field import StateVector, vectorize_state, calculate_potential_energy
+from nuwa_core.riemannian_semantic_field import StateVector, vectorize_state, calculate_potential_energy
 from nuwa_core.memory_cortex import MemoryCortex
 
 

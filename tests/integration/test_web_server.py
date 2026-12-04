@@ -18,9 +18,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-os.environ.setdefault("NUWA_DATA_DIR", str(Path(__file__).parent / "data"))
+os.environ.setdefault("NUWA_DATA_DIR", str(Path(__file__).resolve().parents[2] / "data"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 

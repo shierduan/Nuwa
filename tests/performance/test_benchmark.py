@@ -1,4 +1,4 @@
-性能测试 - 基准测试和压力测试
+"""性能测试 - 基准测试和压力测试
 
 测试目标：
 - 响应时间分布（Histogram）
@@ -6,6 +6,7 @@
 - 记忆检索效率（Gauge）
 - 内存使用趋势（Gauge）
 - 情感状态分布（Gauge）
+"""
 
 import pytest
 import numpy as np

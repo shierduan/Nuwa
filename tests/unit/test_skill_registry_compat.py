@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from nuwa_core.skills.skill_registry import SkillRegistry  # noqa: E402
 from nuwa_core.skills.kernel_bridge import (  # noqa: E402
@@ -196,7 +195,7 @@ class TestRealRepoSkills:
     """仓库内真实技能包（find-skills / multi-search-engine）"""
 
     def test_repo_skills_loaded(self):
-        repo_skills = Path(__file__).parent / "skills"
+        repo_skills = Path(__file__).resolve().parents[2] / "skills"
         if not (repo_skills / "find-skills" / "SKILL.md").exists():
             pytest.skip("仓库技能目录不存在")
         reg = SkillRegistry(skills_dirs=[str(repo_skills)], state_file=str(tempfile.mktemp()))

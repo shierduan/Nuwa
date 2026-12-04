@@ -20,7 +20,6 @@ import os
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from nuwa_core.nuwa_state import NuwaState
 from nuwa_core.drive_system import BioRhythm

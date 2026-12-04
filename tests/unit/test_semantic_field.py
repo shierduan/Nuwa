@@ -25,7 +25,7 @@ from nuwa_core.riemannian_semantic_field import (
     calculate_potential_energy,
     calculate_gradient,
 )
-from nuwa_core.semantic_field import StateVector
+from nuwa_core.riemannian_semantic_field import StateVector
 
 
 class TestHyperbolicManifold:
