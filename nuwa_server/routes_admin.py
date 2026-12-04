@@ -234,6 +234,72 @@ async def get_analytics(days: int = Query(30, ge=1, le=365)) -> Dict[str, Any]:
 
 
 # ======================================================================
+# 资产与授权
+# ======================================================================
+
+@router.get("/assets")
+async def list_assets() -> Dict[str, Any]:
+    """资产清单（三类资产 + 授权状态 + 风险分级）"""
+    try:
+        kernel = service.get_kernel()
+        return {"assets": kernel._assets.list_assets()}
+    except Exception as e:
+        logger.exception("读取资产清单失败")
+        return {"assets": [], "error": str(e)}
+
+
+class GrantRequest(BaseModel):
+    operations: List[str] = ["read"]
+    scope: List[str] = []
+    # 授权时长（秒）；None 表示长期有效
+    ttl_seconds: Optional[int] = None
+    note: str = ""
+
+
+@router.post("/assets/{asset_id:path}/grant")
+async def grant_asset(asset_id: str, req: GrantRequest) -> Dict[str, Any]:
+    """授予它对某项资产的操作权
+
+    授权是资产从"用户"流向"它"的唯一通道；未授权的用户资产等同不可见。
+    """
+    import time as _time
+    try:
+        kernel = service.get_kernel()
+        expires_at = (_time.time() + req.ttl_seconds) if req.ttl_seconds else None
+        grant = kernel._assets.grant(
+            asset_id,
+            operations=req.operations,
+            scope=req.scope,
+            expires_at=expires_at,
+            note=req.note,
+        )
+        return {"ok": True, "asset_id": asset_id, "grant": grant.to_dict()}
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        logger.exception("授权失败")
+        raise HTTPException(500, str(e))
+
+
+@router.delete("/assets/{asset_id:path}/grant")
+async def revoke_asset(asset_id: str) -> Dict[str, Any]:
+    """撤销授权（资产回归 user，默认不可见）"""
+    try:
+        kernel = service.get_kernel()
+        ok = kernel._assets.revoke(asset_id)
+        if not ok:
+            raise HTTPException(404, "资产不存在或未授权")
+        return {"ok": True, "asset_id": asset_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("撤销授权失败")
+        raise HTTPException(500, str(e))
+
+
+# ======================================================================
 # 技能执行审计
 # ======================================================================
 

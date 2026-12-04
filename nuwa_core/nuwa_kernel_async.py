@@ -330,6 +330,11 @@ class NuwaKernelAsync:
         # 技能执行审计（追加式 JSONL）
         from .audit import get_audit_log
         self._audit = get_audit_log(data_dir, project_name)
+        # 资产注册表与能力网关：所有动作的唯一入口（见 capability_gateway.py）
+        from .assets import get_asset_registry
+        from .capability_gateway import CapabilityGateway
+        self._assets = get_asset_registry(data_dir, project_name)
+        self._gateway = CapabilityGateway(self._assets)
         logger.info("技能系统已初始化，技能目录: %s", self.skills_dir)
 
         # 18. AgentSkills 初始化
@@ -550,6 +555,16 @@ class NuwaKernelAsync:
             return str(skill.get("name", "unknown"))
         return "unknown"
 
+    @staticmethod
+    def _skill_description(skill: Any) -> str:
+        """取技能描述（用于风险推断）"""
+        desc = getattr(skill, "description", None)
+        if desc:
+            return str(desc)
+        if isinstance(skill, dict):
+            return str(skill.get("description", ""))
+        return ""
+
     def _audit_skill(self, trigger_source: str, skill: str, query: str,
                      outcome: str, detail: str = "") -> None:
         """记录一次技能执行尝试（审计失败不阻断主流程）"""
@@ -747,6 +762,21 @@ class NuwaKernelAsync:
             if matched_skill:
                 name = self._skill_skill_name(matched_skill)
                 logger.info("匹配到技能: %s", name)
+
+                # 能力网关裁决：资产判定 → 风险分级 → 授权检查。
+                # L3 外部副作用与未授权操作在此终止，终止原因写入审计。
+                decision = self._gateway.check(
+                    name,
+                    description=self._skill_description(matched_skill),
+                    trigger_source=trigger_source,
+                )
+                if not decision.allowed:
+                    logger.warning("能力网关拦截技能 %s: %s", name, decision.reason)
+                    self._audit_skill(trigger_source, name, user_input, "blocked", decision.reason)
+                    matched_skill = None
+
+            if matched_skill:
+                name = self._skill_skill_name(matched_skill)
 
                 # 提取当前情绪状态
                 emotion_state = self.state.emotional_spectrum.copy()
