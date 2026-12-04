@@ -88,15 +88,16 @@ python nuwactl.py --help     # 项目管理 CLI
         │
         ▼
 NuwaKernelAsync.process_input()  ──►  NuwaState
-        │                              13 维状态向量：
-        │                              1 energy + 1 entropy + 8 情绪 + 2 drives + 1 rapport
+        │                              17 维状态向量（契约见 STATE_VECTOR_FIELDS）：
+        │                              1 energy + 1 entropy + 8 情绪 + 2 drives
+        │                              + 1 rapport + 3 神经递质 + 1 对话强度
         ├─ BioRhythm / PID ──────────► 精力、社交饥渴等生理量
         ├─ GraphEnhancedMemoryCortex ──► 向量召回 + 图关联
         │    ├─ MemoryCortex（zvec，可降级）
         │    ├─ MemoryGraph（networkx）
         │    └─ MemoryDreamer / MemoryConsolidator
         ├─ SkillRegistry ────────────► <skill>name</skill> 显式调用
-        └─ RiemannianSemanticField ──► 势能 / 梯度 / 状态演化（实验模块）
+        └─ RiemannianSemanticField ──► 势能 / 梯度 / 状态演化（实验算法，已接入主链路，可用 enable_semantic_field 关闭）
 
 LLM 输出 ←── prompt 组装（人格 + 状态 + 技能目录 + 召回记忆）
 ```
@@ -108,9 +109,9 @@ LLM 输出 ←── prompt 组装（人格 + 状态 + 技能目录 + 召回记�
 | 模块 | 文件 | 代码中的实际功能 |
 | --- | --- | --- |
 | 异步内核 | `nuwa_core/nuwa_kernel_async.py` | `process_input` / `process_input_stream`、状态加载、缓存、LLM 调用；LLM 不可用时走降级回复 |
-| 状态模型 | `nuwa_core/nuwa_state.py` | 8 维情绪谱（joy/anger/sadness/fear/trust/anticipation/disgust/surprise）、energy/entropy/rapport、2 个 drive；`to_vector()` 拼成 13 维；状态持久化 |
+| 状态模型 | `nuwa_core/nuwa_state.py` | 8 维情绪谱（joy/anger/sadness/fear/trust/anticipation/disgust/surprise）、energy/entropy/rapport、2 个 drive、3 个神经递质（cortisol/dopamine/oxytocin，情绪惯性载体）、对话强度；`to_vector()` 按 `STATE_VECTOR_FIELDS` 契约产出 17 维；状态持久化 |
 | 生物节律 | `nuwa_core/drive_system.py` | `BioRhythm` 与 `PIDController`，管理精力与社交饥渴 |
-| 自适应 PID | `nuwa_core/adaptive_pid.py` | PID 控制器 + 一个简化版 PPO agent（含裁剪与训练逻辑） |
+| 自适应 PID | `experimental/adaptive_pid.py` | PID 控制器 + 一个简化版 PPO agent（含裁剪与训练逻辑）。**实验模块，未接入内核主链路**；状态维度已对齐 17 维契约，无 torch 时禁用自适应 |
 | 黎曼语义场 | `nuwa_core/riemannian_semantic_field.py` | 势能、切空间投影、指数映射、黎曼梯度、状态演化与稳定性校验 |
 | 图增强记忆 | `nuwa_core/memory_graph.py` | `GraphEnhancedMemoryCortex`（组合 MemoryCortex + MemoryGraph）、记忆读写、情绪加权召回、访问计数同步、图导出 |
 | 记忆皮层 | `nuwa_core/memory_cortex.py` | zvec 向量存储封装、embedding 模型加载、情绪/时间加权召回 |
@@ -209,6 +210,7 @@ graph_data = cortex.export_graph(limit=300)
 | 内存优化 | `memory_history_max`、`memory_warning_mb`、`memory_critical_mb`、`memory_cleanup_interval` |
 | 状态与梦境 | `state_save_interval`、`state_file_name`、`dream_interval`、`dream_batch_size` |
 | 主动对话 | `active_dialogue_cooldown`、`social_hunger_threshold`、`active_trigger_probability` |
+| 系统与实验开关 | `enable_heartbeat`、`enable_debug_mode`、`log_level`、`enable_semantic_field`（黎曼语义场，默认开启） |
 | 项目路径 | `project_name`、`data_dir`、`model_dir` |
 | 渠道 | `channels.feishu`（现有配置启用）、`channels.dingtalk` / `channels.wecom`（注释示例） |
 | Web 服务 | `server.host`、`server.port`、`server.auth_token` |
@@ -299,7 +301,7 @@ npm run build          # tsc --noEmit && vite build，产物写入 nuwa_server/s
 - **可选依赖降级**：zvec、sentence-transformers、openai SDK、prometheus-client、psutil 缺失时以日志告警降级；此时向量召回、embedding、LLM 调用、指标等功能不可用。
 - **指标服务仅在 WebSocket 入口启动**：默认的 WebUI 入口（`run_server.py`）不启动 8080/8081 指标服务，需 `docker compose --profile ws` 或单独运行 `server_async.py`。
 - **配置写入立即生效但内核不热重载**：`PUT /api/config` 会覆盖 `config/config.yaml`，已创建的内核单例不会重新读取，需重启服务。
-- **模块接入程度不一**：黎曼语义场、PPO 控制器、Q-learning 自我进化各有实现与测试，但并非都处于 `process_input` 主链路的必经路径上；部分为可独立调用的实验模块。
+- **实验模块与主链路边界**：`experimental/` 存放未接入内核主链路的算法（当前为 `adaptive_pid.py`，PPO）。黎曼语义场虽属实验性算法，但已被主链路的记忆检索惊奇门控与语义演化分析依赖，故保留原位，可用配置项 `enable_semantic_field` 关闭。Q-learning 自我进化（`self_evolution_rl.py`）被 `kernel_di.py` 实际调用，同样保留原位。
 - **项目为实验性原型**：API、内部状态字段与技能格式仍可能调整。
 
 ## 文档与许可
