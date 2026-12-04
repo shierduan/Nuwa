@@ -17,27 +17,19 @@ from colorama import init, Fore, Style
 
 # 依赖检查：在导入核心模块前检查关键依赖
 def check_critical_dependencies():
-    """检查关键依赖并提供友好的错误提示"""
+    """检查关键依赖并提供友好的错误提示
+
+    历史缺陷：此处曾检查 pyarrow + lancedb，但项目早已改用 zvec 作为向量存储
+    （见 nuwa_core/vector_store.py），导致仅安装 zvec 的环境被误报缺失依赖。
+    """
     missing_deps = []
-    
-    # 检查 pyarrow
+
+    # 检查 zvec（向量存储，硬依赖）
     try:
-        import pyarrow
+        import zvec  # noqa: F401
     except ImportError:
-        missing_deps.append("pyarrow")
-    
-    # 检查 lancedb
-    try:
-        import lancedb
-    except ImportError:
-        missing_deps.append("lancedb")
-    
-    # 检查 sentence-transformers
-    try:
-        import sentence_transformers
-    except ImportError:
-        missing_deps.append("sentence-transformers")
-    
+        missing_deps.append("zvec")
+
     if missing_deps:
         print(f"{Fore.RED}❌ 错误：缺少关键依赖包{Style.RESET_ALL}")
         print(f"   缺失的包：{', '.join(missing_deps)}")
@@ -46,6 +38,18 @@ def check_critical_dependencies():
         print(f"\n   或使用 requirements.txt:")
         print(f"   pip install -r requirements.txt")
         sys.exit(1)
+
+    # 以下为可选依赖：缺失时内核会自行降级（无向量召回 / 无 embedding），不阻断启动
+    optional_missing = []
+    try:
+        import sentence_transformers  # noqa: F401
+    except ImportError:
+        optional_missing.append("sentence-transformers")
+
+    if optional_missing:
+        print(f"{Fore.YELLOW}⚠️  提示：缺少可选依赖 {', '.join(optional_missing)}{Style.RESET_ALL}")
+        print(f"   记忆向量召回与语义检索将不可用（内核会降级运行）")
+        print(f"   如需完整功能：pip install {' '.join(optional_missing)}")
 
 # 执行依赖检查
 check_critical_dependencies()

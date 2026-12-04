@@ -71,7 +71,7 @@ python main_async.py         # 控制台交互
 python nuwactl.py --help     # 项目管理 CLI
 ```
 
-`main_async.py` 的启动前依赖检查仍按旧的 LanceDB 编写，会检查 `pyarrow` 与 `lancedb`；实际项目已改用 zvec，故在仅安装 zvec 的环境中会误报缺失依赖。WebUI 与 WebSocket 入口不经过这段检查。
+`main_async.py` 启动前会检查 `zvec`（向量存储，硬依赖），缺失时给出安装提示并退出；`sentence-transformers` 缺失只提示并降级运行，不阻断启动。WebUI 与 WebSocket 入口不经过这段检查。
 
 ## 代码结构
 
@@ -256,19 +256,26 @@ pytest tests/integration -q
 
 ## 部署
 
-`docker-compose.yml` 编排：核心服务 + Prometheus + Grafana + Node Exporter。
+`docker-compose.yml` 默认编排：WebUI 核心服务 + Prometheus + Grafana + Node Exporter。
 
 ```bash
 docker compose up -d --build
+# 打开 http://localhost:9119
 docker compose logs -f nuwa-core
 docker compose down
 ```
 
-镜像暴露 8766（WebSocket）、8080（指标 JSON）、8081（Prometheus 格式指标）；Prometheus 在 9090，Grafana 在 3000，Node Exporter 在 9100。
+一条 `docker compose up` 即可获得 WebUI：镜像采用多阶段构建（Node 构建前端 → Python 运行时），默认启动 `run_server.py --no-browser --host 0.0.0.0 --port 9119`，健康检查探测 `/api/status`。
 
-Dockerfile **不打包 `nuwa_server/` 与 `frontend/`**，容器启动命令是 `python server_async.py`，因此 Compose 默认不提供 WebUI。需要面板时请在宿主机运行 `python run_server.py`，或自行改造镜像并映射 9119 端口。
+端口：9119（WebUI）、8080（指标 JSON）、8081（Prometheus 指标）；Prometheus 在 9090，Grafana 在 3000，Node Exporter 在 9100。
 
-挂载卷：`./data`、`./logs`、`./management-scripts/scripts/data/nuwa`、`./config/prometheus.yml`、`./monitoring/grafana/`。
+**指标服务的注意事项**：8080/8081 由 `metrics_collector` 提供，而它只在 `server_async.py`（WebSocket 入口）中启动，默认的 WebUI 入口 `run_server.py` **不启动指标服务**。因此默认 profile 下这两个端口无响应；需要指标与 WebSocket 时用可选 profile：
+
+```bash
+docker compose --profile ws up -d --build   # 额外启动 WebSocket(8766) 与指标服务
+```
+
+挂载卷：`./data`、`./logs`、`./config`（WebUI 容器）、`./config/prometheus.yml`、`./monitoring/grafana/`。
 
 ## 开发指南
 
@@ -289,9 +296,8 @@ npm run build          # tsc --noEmit && vite build，产物写入 nuwa_server/s
 
 ## 已知限制
 
-- **`main_async.py` 依赖检查过时**：仍检查 LanceDB（`pyarrow` / `lancedb`），与实际 zvec 存储不符，会误报缺失依赖。
 - **可选依赖降级**：zvec、sentence-transformers、openai SDK、prometheus-client、psutil 缺失时以日志告警降级；此时向量召回、embedding、LLM 调用、指标等功能不可用。
-- **WebUI 不在 Docker 镜像内**：见"部署"。
+- **指标服务仅在 WebSocket 入口启动**：默认的 WebUI 入口（`run_server.py`）不启动 8080/8081 指标服务，需 `docker compose --profile ws` 或单独运行 `server_async.py`。
 - **配置写入立即生效但内核不热重载**：`PUT /api/config` 会覆盖 `config/config.yaml`，已创建的内核单例不会重新读取，需重启服务。
 - **模块接入程度不一**：黎曼语义场、PPO 控制器、Q-learning 自我进化各有实现与测试，但并非都处于 `process_input` 主链路的必经路径上；部分为可独立调用的实验模块。
 - **项目为实验性原型**：API、内部状态字段与技能格式仍可能调整。

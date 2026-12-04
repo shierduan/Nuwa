@@ -1,8 +1,9 @@
 # 女娲核心系统 - Docker Compose
-# 包含：女娲服务 + Prometheus + Grafana 监控
+# 默认：WebUI(9119) + Prometheus + Grafana + Node Exporter
+# 可选：docker compose --profile ws up  额外启动 WebSocket 服务(8766)
 
 services:
-  # 女娲核心服务
+  # 女娲核心服务（默认启动 WebUI）
   nuwa-core:
     build:
       context: .
@@ -10,29 +11,27 @@ services:
     container_name: nuwa-core
     restart: unless-stopped
     ports:
-      - "8766:8766"   # WebSocket 服务
-      - "8080:8080"   # 监控指标（JSON）
-      - "8081:8081"   # 监控指标（Prometheus 格式）
+      - "9119:9119"   # WebUI / 管理面板
+      - "8080:8080"   # 监控指标（JSON，仅 ws profile 下 server_async.py 启动）
+      - "8081:8081"   # Prometheus 指标（http_port+1，同上）
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
-      - ./management-scripts/scripts/data/nuwa:/app/management-scripts/scripts/data/nuwa
+      - ./config:/app/config
     environment:
       - PYTHONUNBUFFERED=1
       - NUWA_ENV=production
       - LOG_LEVEL=INFO
-      - NUWA_WS_HOST=0.0.0.0
-      - NUWA_WS_PORT=8766
+      - NUWA_SERVER_HOST=0.0.0.0
+      - NUWA_SERVER_PORT=9119
       - NUWA_METRICS_HOST=0.0.0.0
       - NUWA_METRICS_PORT=8080
     networks:
       - nuwa-network
     labels:
       - "prometheus.scrape=true"
-      - "prometheus.port=8080"
+      - "prometheus.port=8081"
       - "prometheus.path=/metrics"
-    depends_on:
-      - prometheus
     deploy:
       resources:
         limits:
@@ -41,6 +40,29 @@ services:
         reservations:
           cpus: '1'
           memory: 2G
+
+  # WebSocket 服务（可选，需 --profile ws）
+  nuwa-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nuwa-ws
+    profiles: ["ws"]
+    restart: unless-stopped
+    command: ["python", "server_async.py"]
+    ports:
+      - "8766:8766"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    environment:
+      - PYTHONUNBUFFERED=1
+      - NUWA_ENV=production
+      - LOG_LEVEL=INFO
+      - NUWA_WS_HOST=0.0.0.0
+      - NUWA_WS_PORT=8766
+    networks:
+      - nuwa-network
 
   # Prometheus - 指标收集
   prometheus:
