@@ -226,28 +226,33 @@ graph_data = cortex.export_graph(limit=300)
 
 ## 测试
 
-根目录回归脚本：
-
-```bash
-pytest test_web_server.py -q                 # Web API / SSE / 会话 / 鉴权 / uptime 语义
-pytest test_skill_registry_compat.py -q      # 三源技能合并与渐进式披露
-pytest test_graph_passthrough.py -q          # 图记忆透传与访问计数同步
-python test_consolidation.py                 # 记忆巩固
-python test_dream_e2e.py                     # 梦境全流程（Mock LLM）
-python test_emotion_dynamics.py              # 情绪动力学
-python test_persona_merge.py                 # 人格合并
-python test_vector_store.py                  # zvec 存储接口
-```
-
-`tests/` 分层测试（`pyproject.toml` 将 `testpaths` 设为 `tests`，故 `pytest` 默认只收集此目录）：
+全部测试已收拢到 `tests/`（`pyproject.toml` 的 `testpaths = ["tests"]`），项目根的 `conftest.py` 统一注入项目根路径。
 
 ```bash
 pytest tests/unit -q
 pytest tests/integration -q
-pytest tests/performance -q
 ```
 
-`tests/run_real_llm_test.py` 需要真实 LLM，默认不在常规回归中运行。一次性诊断脚本（如 `test_config.py`、`test_core.py`、`verify_vector_fix.py` 等）已删除：其中 `test_config.py` 会直接改写真实配置文件。
+常用回归（收拢后的位置）：
+
+| 测试 | 位置 | 覆盖 |
+| --- | --- | --- |
+| `test_web_server.py` | `tests/integration/` | Web API / SSE / 会话 / 鉴权 / uptime 语义 |
+| `test_dream_e2e.py` | `tests/integration/` | 梦境全流程（Mock LLM） |
+| `test_skill_registry_compat.py` | `tests/unit/` | 三源技能合并与渐进式披露 |
+| `test_graph_passthrough.py` | `tests/unit/` | 图记忆透传与访问计数同步 |
+| `test_consolidation.py` | `tests/unit/` | 记忆巩固 |
+| `test_emotion_dynamics.py` | `tests/unit/` | 情绪动力学 |
+| `test_persona_merge.py` | `tests/unit/` | 人格合并 |
+| `test_vector_store.py` | `tests/unit/` | zvec 存储接口 |
+
+**已知问题（测试套件）**：
+
+- `tests/run_real_llm_test.py` 需要真实 LLM，直接 `pytest` 会挂起，需 `--ignore=tests/run_real_llm_test.py`；
+- `tests/unit/test_kernels.py`、`tests/unit/test_semantic_field.py`、`tests/integration/test_full_system.py`、`tests/test_time_travel.py`、`tests/test_monitoring_integration.py` 存在过期用例（引用已变更的旧 API），当前为失败状态，待单独清理；
+- `tests/performance/test_benchmark.py` 可收集但无有效用例。
+
+一次性诊断脚本（如 `test_config.py`、`test_core.py`、`verify_vector_fix.py` 等）已删除：其中 `test_config.py` 会直接改写真实配置文件。
 
 ## 部署
 
@@ -280,7 +285,7 @@ npm run build          # tsc --noEmit && vite build，产物写入 nuwa_server/s
 
 新增技能：在 `skills/` 下创建 `<name>/SKILL.md`，带 YAML frontmatter（`name`、`description`），正文即按需加载的技能内容。
 
-新增测试：Web API 用例放入 `test_web_server.py`；核心算法不变量放入 `tests/unit/` 或根目录对应回归脚本。
+新增测试：Web API 用例放入 `tests/integration/`；核心算法不变量放入 `tests/unit/`。项目根的 `conftest.py` 已统一注入项目根路径，新增测试无需自行处理 `sys.path`。
 
 ## 已知限制
 
