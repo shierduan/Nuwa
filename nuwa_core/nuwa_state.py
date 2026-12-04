@@ -39,6 +39,45 @@ except ImportError:
     StateEvent = None
 
 
+# ======================================================================
+# 状态向量契约（单一事实来源）
+# ======================================================================
+# 历史缺陷：状态向量维度曾有两套口径——`to_vector()` 产出 13 维，而
+# `adaptive_pid.py` 的注释与 PPO 网络按 17 维构建（且注释描述的字段
+# 与实际不符）。任何消费状态向量的代码都必须从这里取维度与顺序，
+# 不得自行拼装或截断。
+#
+# 17 维构成：13 原有 + 3 神经递质 + 1 对话强度
+#   - 神经递质（cortisol/dopamine/oxytocin）是情绪惯性的载体，
+#     已在 drive_system.apply_stimulus 中参与生理调制，纳入向量后
+#     消费方（PPO / 语义场）才能真正看到情绪惯性；
+#   - conversation_intensity 补齐"额外状态"语义，用于衰减计算。
+EMOTION_KEYS = (
+    "joy", "anger", "sadness", "fear",
+    "trust", "anticipation", "disgust", "surprise",
+)
+DRIVE_KEYS = ("social_hunger", "curiosity")
+NEUROTRANSMITTER_KEYS = ("cortisol", "dopamine", "oxytocin")
+
+# 与 drive_system.DEFAULT_NEUROTRANSMITTERS 保持一致；此处单独定义以避免循环导入
+_NEUROTRANSMITTER_DEFAULTS = {
+    "cortisol": 0.0,
+    "dopamine": 0.5,
+    "oxytocin": 0.3,
+}
+
+STATE_VECTOR_FIELDS = (
+    "energy",
+    "system_entropy",
+    *EMOTION_KEYS,
+    *DRIVE_KEYS,
+    "rapport",
+    *NEUROTRANSMITTER_KEYS,
+    "conversation_intensity",
+)
+STATE_VECTOR_DIM = len(STATE_VECTOR_FIELDS)  # 17
+
+
 @dataclass
 class NuwaState:
     """
@@ -181,31 +220,34 @@ class NuwaState:
         """
         将状态转换为 numpy 向量，用于后续计算
 
+        维度与顺序由模块级契约 `STATE_VECTOR_FIELDS` 唯一决定
+        （17 维，见该常量处说明）。消费方必须使用 `STATE_VECTOR_DIM`，
+        不得硬编码维度或自行拼装/截断字段。
+
         Returns:
-            numpy 向量，包含所有核心数值属性
-            向量维度: 1 (energy) + 1 (system_entropy) + 8 (emotional_spectrum) + 2 (drives) + 1 (rapport) = 13维
+            numpy 向量（float32），长度 STATE_VECTOR_DIM
         """
         if not NUMPY_AVAILABLE or np is None:
             raise ImportError("NumPy is required for to_vector() method")
 
         with self._lock:
-            # 构建向量
             vector_parts = [
                 self.energy,
                 self.system_entropy,
-                self.emotional_spectrum["joy"],
-                self.emotional_spectrum["anger"],
-                self.emotional_spectrum["sadness"],
-                self.emotional_spectrum["fear"],
-                self.emotional_spectrum["trust"],
-                self.emotional_spectrum["anticipation"],
-                self.emotional_spectrum["disgust"],
-                self.emotional_spectrum["surprise"],
-                self.drives["social_hunger"],
-                self.drives["curiosity"],
+                # 8 维情绪谱
+                *(self.emotional_spectrum[k] for k in EMOTION_KEYS),
+                # 2 个驱动力
+                *(self.drives[k] for k in DRIVE_KEYS),
                 self.rapport,
+                # 3 个神经递质（情绪惯性载体，缺失时回落到默认值）
+                *(self.neurotransmitters.get(k, _NEUROTRANSMITTER_DEFAULTS[k])
+                  for k in NEUROTRANSMITTER_KEYS),
+                self.conversation_intensity,
             ]
 
+        assert len(vector_parts) == STATE_VECTOR_DIM, (
+            f"状态向量维度契约被破坏：期望 {STATE_VECTOR_DIM}，实际 {len(vector_parts)}"
+        )
         return np.array(vector_parts, dtype=np.float32)
 
     def clamp_values(self, source: str = "system"):

@@ -14,6 +14,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -1191,6 +1192,24 @@ class NuwaKernelAsync:
             return
 
         rhythm = self.drive_system
+
+        # 数值清洗：LLM 输出的 JSON 可能带 NaN / Infinity / 字符串 / 超大值。
+        # 这些值一旦进入状态向量就会被持久化到 state.json，且后续所有数学
+        # 运算（PPO / 语义场 / 递质代谢）都会被污染，故在入口处丢弃。
+        cleaned: Dict[str, Any] = {}
+        for key, raw in update.items():
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                logger.warning("状态更新丢弃非法值：%s=%r（非数值）", key, raw)
+                continue
+            if not math.isfinite(val):
+                logger.warning("状态更新丢弃非法值：%s=%r（非有限数）", key, raw)
+                continue
+            cleaned[key] = val
+        if not cleaned:
+            return
+        update = cleaned
 
         # 特殊键：社交饥渴是累积量（饥饿只会增长，不会被"设定"）
         if "social_hunger" in update:

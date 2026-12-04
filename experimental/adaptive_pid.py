@@ -36,7 +36,7 @@ except ImportError:
 
 # 本模块已移出 nuwa_core，改用绝对导入（原相对导入在 experimental/ 下会失效）
 from nuwa_core.logging_config import get_logger
-from nuwa_core.nuwa_state import NuwaState
+from nuwa_core.nuwa_state import STATE_VECTOR_DIM, NuwaState
 
 logger = get_logger(__name__)
 
@@ -357,24 +357,37 @@ class AdaptivePIDController:
     # 统计信息
     total_adaptations: int = 0
     avg_performance: float = 0.0
+    # RL 不可用时只告警一次，避免刷屏
+    _rl_disabled_logged: bool = False
 
     def __post_init__(self):
         """初始化后配置RL代理"""
         if self.rl_agent is None:
-            # 默认状态维度：NuwaState的向量表示维度
-            # NuwaState有：energy, entropy, rapport, 3个drives, 6个emotions, 3个额外状态 = 17
-            state_dim = 17
+            # 状态维度由 NuwaState 的向量契约推导，不再写死。
+            # 历史缺陷：此处硬编码 17 并附注释"3 drives + 6 emotions + 3 额外状态"，
+            # 与 NuwaState 实际字段（8 情绪 + 2 drives）不符。
+            state_dim = STATE_VECTOR_DIM
             action_dim = 3  # kp, ki, kd 三个参数的调整
             self.rl_agent = PPOAgent(state_dim, action_dim)
 
-    def update_parameters(self, state: NuwaState, performance: float):
+    def update_parameters(self, state: NuwaState, performance: float,
+                          next_state: Optional[NuwaState] = None):
         """
         基于RL代理调整PID参数
 
         Args:
             state: 当前系统状态
             performance: 当前性能指标 (0-1)
+            next_state: 下一状态；缺省时复用 state（TD 目标会失真，仅用于兼容旧调用）
         """
+        # 无 torch 时明确禁用自适应，而非注入随机探索噪声——
+        # 随机动作不是"控制"，会让调用方误以为自适应控制已生效。
+        if not TORCH_AVAILABLE or self.rl_agent is None or self.rl_agent.actor is None:
+            if not self._rl_disabled_logged:
+                logger.warning('[AdaptivePID] torch 不可用，自适应控制已禁用（保持基础 PID 参数）')
+                self._rl_disabled_logged = True
+            return
+
         # 1. 记录性能和误差
         self.performance_history.append(performance)
 
@@ -402,8 +415,10 @@ class AdaptivePIDController:
         reward = self.calculate_reward(performance, error, old_params)
 
         # 6. 更新RL代理
-        next_state = state  # 简化：假设状态变化不大
-        self.rl_agent.update(state_vector, action, reward, self._state_to_vector(next_state))
+        # 历史缺陷：next_state = state（注释"简化：假设状态变化不大"）使 TD 目标失真，
+        # 相当于用当前价值估计当作下一状态价值，GAE 优势估计随之失效。
+        target_next = next_state if next_state is not None else state
+        self.rl_agent.update(state_vector, action, reward, self._state_to_vector(target_next))
 
         # 7. 更新统计信息
         self.total_adaptations += 1
@@ -454,58 +469,23 @@ class AdaptivePIDController:
         return total_reward
 
     def _state_to_vector(self, state: NuwaState) -> np.ndarray:
+        """将 NuwaState 转换为状态向量
+
+        直接委托 `NuwaState.to_vector()`，维度与顺序由
+        `nuwa_core.nuwa_state.STATE_VECTOR_FIELDS` 契约唯一决定。
+
+        历史缺陷：此处曾自行拼装向量（3 基础 + 3 drives + 6 情绪 + 3 派生量），
+        与 `to_vector()` 的字段语义完全不同，且靠"补零/截断到 17"硬凑长度——
+        PPO 网络按 17 维训练，喂入的却是语义错位的 15 维数据，
+        维度恰好匹配时不会报错，但学到的是错误映射。
         """
-        将NuwaState转换为状态向量
-
-        结构：
-        [energy, entropy, rapport,
-         social_hunger, curiosity, drive3,
-         joy, sadness, anger, fear, surprise, trust,
-         stability, adaptability, memory_usage]
-        """
-        vector = []
-
-        # 基础状态 (3)
-        vector.extend([
-            state.energy,
-            state.system_entropy,
-            state.rapport,
-        ])
-
-        # 驱动力 (3)
-        drives = list(state.drives.values())
-        if len(drives) >= 3:
-            vector.extend(drives[:3])
-        else:
-            vector.extend(drives + [0.0] * (3 - len(drives)))
-
-        # 情绪谱 (6)
-        emotions = list(state.emotional_spectrum.values())
-        if len(emotions) >= 6:
-            vector.extend(emotions[:6])
-        else:
-            vector.extend(emotions + [0.0] * (6 - len(emotions)))
-
-        # 额外状态 - 基于当前状态计算 (3)
-        # 稳定性：熵值的倒数
-        stability = 1.0 - state.system_entropy if state.system_entropy < 1.0 else 0.0
-        vector.append(stability)
-
-        # 适应性：基于能量和熵
-        adaptability = (state.energy * 0.5 + (1.0 - state.system_entropy) * 0.5)
-        vector.append(adaptability)
-
-        # 记忆使用率（估算）
-        memory_usage = min(1.0, len(self.performance_history) / 100.0)
-        vector.append(memory_usage)
-
-        # 确保长度为17
-        if len(vector) < 17:
-            vector.extend([0.0] * (17 - len(vector)))
-        elif len(vector) > 17:
-            vector = vector[:17]
-
-        return np.array(vector, dtype=np.float32)
+        vector = state.to_vector()
+        if vector.shape[0] != STATE_VECTOR_DIM:
+            raise ValueError(
+                f"状态向量维度与契约不符：期望 {STATE_VECTOR_DIM}，实际 {vector.shape[0]}。"
+                "请勿绕过 NuwaState.to_vector() 自行拼装状态向量。"
+            )
+        return vector
 
     def _update_avg_performance(self, performance: float):
         """更新平均性能"""
