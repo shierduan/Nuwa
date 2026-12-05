@@ -2,8 +2,8 @@
 import React from "react";
 import {
   Activity, BarChart3, Bot, CalendarClock, Database, FileText,
-  LayoutDashboard, MessageSquarePlus, Moon, Puzzle, Search,
-  Settings, Sun, Trash2,
+  LayoutDashboard, MessageSquarePlus, Moon, Puzzle, ScrollText, Search,
+  Settings, Shield, Sparkles, Sun, Trash2,
 } from "lucide-react";
 import { api, SessionInfo, fmtTime } from "../api";
 import { useApp, PanelKey } from "../store";
@@ -19,6 +19,9 @@ const DIALOG_ENTRIES: { key: PanelKey; label: string; icon: React.ReactNode }[] 
   { key: "cron", label: "定时任务", icon: <CalendarClock size={16} /> },
   { key: "logs", label: "日志", icon: <FileText size={16} /> },
   { key: "config", label: "配置", icon: <Settings size={16} /> },
+  { key: "assets", label: "资产", icon: <Shield size={16} /> },
+  { key: "intents", label: "意图", icon: <Sparkles size={16} /> },
+  { key: "audit", label: "审计", icon: <ScrollText size={16} /> },
 ];
 
 export const Sidebar: React.FC = () => {
@@ -126,7 +129,7 @@ export const Sidebar: React.FC = () => {
 
       {/* 底部：管理面板图标行（打开模态对话框） */}
       <div className="shrink-0 px-3 pt-2" style={{ borderTop: "0.5px solid var(--nwa-border-l1)" }}>
-        <div className="grid grid-cols-8 gap-0.5 py-1.5">
+        <div className="grid grid-cols-4 gap-0.5 py-1.5">
           {DIALOG_ENTRIES.map((n) => (
             <button key={n.key}
               className={`icon-button w-full ${activeDialog === n.key ? "is-active" : ""}`}

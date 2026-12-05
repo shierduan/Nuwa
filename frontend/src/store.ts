@@ -4,7 +4,8 @@ import { api, StatusData, SkillInfo } from "./api";
 
 export type PanelKey =
   | "chat" | "status" | "skills" | "sessions"
-  | "memory" | "config" | "analytics" | "cron" | "logs";
+  | "memory" | "config" | "analytics" | "cron" | "logs"
+  | "assets" | "intents" | "audit";
 
 export type Theme = "light" | "dark";
 

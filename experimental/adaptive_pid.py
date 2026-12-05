@@ -3,8 +3,8 @@
 
 ⚠️ 实验模块（experimental）：尚未接入内核主链路。
 `NuwaKernelAsync.process_input` 不调用本模块，仅 `experimental/` 与测试引用。
-保留用于算法验证；如需在生产路径启用，须先完成状态维度契约对齐
-（本模块按 17 维建网，而 `NuwaState.to_vector()` 为 13 维，见 PLAN.md 批次 4）。
+保留用于算法验证；状态维度契约已对齐：PPO 按 `STATE_VECTOR_DIM`（17 维）
+建网，`_state_to_vector()` 委托 `NuwaState.to_vector()`，不再自行拼装。
 
 基于强化学习的动态PID参数调整系统，用于优化女娲系统的控制性能。
 

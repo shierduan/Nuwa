@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nuwa_core.approval import ApprovalQueue
 from nuwa_core.assets import AssetRegistry
 from nuwa_core.audit import AuditLog
 from nuwa_core.capability_gateway import CapabilityGateway
@@ -43,13 +44,16 @@ def _kernel_stub(tmp_path: Path, enabled: bool = True, interval: float = 0.05):
         state=NuwaState(),
         _intents=IntentEngine(CapabilityGateway(registry),
                               audit=AuditLog(tmp_path / "audit.jsonl")),
+        _approvals=ApprovalQueue(),
+        _audit=AuditLog(tmp_path / "audit.jsonl"),
         save_state=lambda: True,
         on_message_callback=lambda text: pytest.fail("心跳不得触发主动消息回调"),
     )
     stub.state.drives["social_hunger"] = 0.8
     stub.state.drives["curiosity"] = 0.9
     for name in ("start_heartbeat", "stop_heartbeat", "_heartbeat_loop",
-                 "_tick_physiology", "_read_heartbeat_config"):
+                 "_tick_physiology", "_read_heartbeat_config",
+                 "_queue_intent_approvals"):
         setattr(stub, name, types.MethodType(getattr(NuwaKernelAsync, name), stub))
     return stub, drive
 

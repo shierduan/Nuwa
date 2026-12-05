@@ -1,8 +1,8 @@
 /** 管理面板 II（Dialog 内容组件）：记忆 / 配置 / 用量分析 / 定时任务 / 日志 */
 import React from "react";
-import { Clock, Database, Network, Pause, Play, RefreshCw, Search, Trash2, Zap } from "lucide-react";
-import { api, fmtTime } from "../api";
-import { Badge, EmptyState, SettingsCard, Spinner, toast } from "./ui";
+import { Clock, Database, Network, Pause, Play, RefreshCw, ScrollText, Search, Shield, Sparkles, Trash2, Zap } from "lucide-react";
+import { api, fmtTime, AssetInfo, AuditEntry, IntentInfo, ApprovalInfo, ProactiveMessage } from "../api";
+import { Badge, BadgeTone, EmptyState, SettingsCard, Spinner, toast } from "./ui";
 import { BarChart } from "./charts";
 import { MemoryGraph } from "./MemoryGraph";
 
@@ -351,6 +351,365 @@ export const LogsPanel: React.FC = () => {
         ))}
         {!lines.length && <span style={{ color: "var(--nwa-label-caption)" }}>（暂无日志）</span>}
       </pre>
+    </SettingsCard>
+  );
+};
+
+// ============ 资产与授权 ============
+const CATEGORY_LABEL: Record<string, string> = {
+  user: "用户资产", agent: "自身资产", delegated: "授权资产",
+};
+
+const riskTone = (risk: number): BadgeTone =>
+  risk >= 3 ? "red" : risk === 2 ? "amber" : risk === 1 ? "violet" : "green";
+
+export const AssetsPanel: React.FC = () => {
+  const [assets, setAssets] = React.useState<AssetInfo[]>([]);
+  const [filter, setFilter] = React.useState("all");
+  const [busy, setBusy] = React.useState(false);
+
+  const refresh = React.useCallback(async () => {
+    setBusy(true);
+    try {
+      const r = await api.get<{ assets: AssetInfo[]; error?: string }>("/api/assets");
+      setAssets(r.assets || []);
+      if (r.error) toast(r.error, "err");
+    } catch (e: any) { toast(e.message, "err"); }
+    setBusy(false);
+  }, []);
+  React.useEffect(() => { refresh(); }, [refresh]);
+
+  const grant = async (a: AssetInfo) => {
+    try {
+      await api.post(`/api/assets/${encodeURIComponent(a.id)}/grant`, {
+        operations: a.operations?.length ? a.operations : ["read"],
+        note: "WebUI 授权",
+      });
+      toast("授权已生效");
+      refresh();
+    } catch (e: any) { toast(e.message, "err"); }
+  };
+
+  const revoke = async (a: AssetInfo) => {
+    try {
+      await api.del(`/api/assets/${encodeURIComponent(a.id)}/grant`);
+      toast("授权已撤销");
+      refresh();
+    } catch (e: any) { toast(e.message, "err"); }
+  };
+
+  const rows = assets.filter((a) => filter === "all" || a.category === filter);
+  return (
+    <SettingsCard title="资产与授权" sub="三类资产 · L0–L3 风险分级 · 用户资产默认不可见"
+      right={
+        <button className="btn btn-secondary" onClick={refresh}>
+          <RefreshCw size={14} /> 刷新
+        </button>
+      }>
+      <div className="mb-4">
+        <SegmentedControl value={filter} onChange={setFilter} options={[
+          { value: "all", label: "全部" },
+          { value: "user", label: "用户" },
+          { value: "agent", label: "自身" },
+          { value: "delegated", label: "已授权" },
+        ]} />
+      </div>
+      {busy ? <div className="flex justify-center py-10"><Spinner /></div> : rows.length ? (
+        <div className="space-y-2.5">
+          {rows.map((a) => (
+            <div key={a.id} className="settings-card" style={{ padding: 14 }}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium truncate"
+                    style={{ color: "var(--nwa-label-primary)" }}>
+                    {a.name || a.id}
+                  </p>
+                  <p className="text-[11px] mt-0.5 truncate"
+                    style={{ color: "var(--nwa-label-caption)" }}>{a.id}</p>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <Badge tone={a.category === "user" ? "red" : a.category === "delegated" ? "acc" : "green"}>
+                    {CATEGORY_LABEL[a.category] || a.category}
+                  </Badge>
+                  <Badge tone={riskTone(a.risk)}>{a.risk_name || `L${a.risk}`}</Badge>
+                </div>
+              </div>
+              {a.description && (
+                <p className="text-xs mt-2" style={{ color: "var(--nwa-label-secondary)" }}>
+                  {a.description}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                {(a.operations || []).map((op) => <Badge key={op}>{op}</Badge>)}
+                <Badge tone={a.authorized ? "green" : "dim"}>
+                  {a.authorized ? "可自主使用" : "不可用 / 需授权"}
+                </Badge>
+              </div>
+              {a.grant && (
+                <p className="text-[11px] mt-2" style={{ color: "var(--nwa-label-caption)" }}>
+                  授权于 {fmtTime(a.grant.granted_at)}
+                  {a.grant.expires_at ? ` · 到期 ${fmtTime(a.grant.expires_at)}` : " · 长期"}
+                  {a.grant.note ? ` · ${a.grant.note}` : ""}
+                </p>
+              )}
+              <div className="flex gap-2 mt-3">
+                {a.category !== "agent" && !a.authorized && (
+                  <button className="btn btn-secondary text-xs" onClick={() => grant(a)}>授予声明操作</button>
+                )}
+                {a.grant && (
+                  <button className="btn btn-secondary text-xs" onClick={() => revoke(a)}>撤销授权</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : <EmptyState text="没有匹配的资产" icon={<Shield size={24} />} />}
+    </SettingsCard>
+  );
+};
+
+// ============ 意图提案 ============
+const intentTone = (status: string): BadgeTone =>
+  status === "allowed" ? "green" : status === "blocked" ? "red"
+    : status === "needs_confirmation" ? "amber" : "dim";
+
+export const IntentsPanel: React.FC = () => {
+  const [intents, setIntents] = React.useState<IntentInfo[]>([]);
+  const [approvals, setApprovals] = React.useState<ApprovalInfo[]>([]);
+  const [messages, setMessages] = React.useState<ProactiveMessage[]>([]);
+  const [status, setStatus] = React.useState("all");
+  const [heartbeat, setHeartbeat] = React.useState<{ enabled: boolean; running: boolean; intent_interval: number; last_intent_time: number } | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  const refresh = React.useCallback(async () => {
+    setBusy(true);
+    try {
+      const q = status === "all" ? "" : `&status=${encodeURIComponent(status)}`;
+      const [ir, ar, mr] = await Promise.all([
+        api.get<{ intents: IntentInfo[]; error?: string }>(`/api/intents?limit=50${q}`),
+        api.get<{ approvals: ApprovalInfo[]; error?: string }>("/api/approvals?limit=50").catch(() => ({ approvals: [] })),
+        api.get<{ messages: ProactiveMessage[] }>("/api/proactive/messages?limit=20").catch(() => ({ messages: [] })),
+      ]);
+      setIntents(ir.intents || []);
+      setApprovals(ar.approvals || []);
+      setMessages(mr.messages || []);
+      if (ir.error) toast(ir.error, "err");
+      try {
+        const sr = await api.get<{ kernel?: { heartbeat?: typeof heartbeat } }>("/api/status");
+        setHeartbeat(sr.kernel?.heartbeat || null);
+      } catch { /* 状态非关键 */ }
+    } catch (e: any) { toast(e.message, "err"); }
+    setBusy(false);
+  }, [status]);
+
+  const decide = async (id: string, approved: boolean) => {
+    try {
+      const r = await api.post<{ ok: boolean; approval: ApprovalInfo }>(
+        `/api/approvals/${encodeURIComponent(id)}/decide`,
+        { approved, decided_by: "webui", note: "WebUI 人工裁决" },
+      );
+      toast(approved
+        ? (r.approval.executed ? "已批准并执行" : "已批准但执行失败")
+        : "已拒绝");
+      refresh();
+    } catch (e: any) { toast(e.message, "err"); }
+  };
+  React.useEffect(() => { refresh(); }, [refresh]);
+
+  const generate = async () => {
+    try {
+      const r = await api.post<{ intents: IntentInfo[]; executed: boolean }>("/api/intents/generate");
+      toast(`已生成 ${r.intents.length} 条提案（未执行）`);
+      refresh();
+    } catch (e: any) { toast(e.message, "err"); }
+  };
+
+  return (
+    <SettingsCard title="意图提案" sub="状态 → 提案 → 网关裁决 · 只提案不执行"
+      right={
+        <div className="flex gap-2">
+          <button className="btn btn-secondary" onClick={refresh}><RefreshCw size={14} /> 刷新</button>
+          <button className="btn btn-primary" onClick={generate}><Sparkles size={14} /> 生成提案</button>
+        </div>
+      }>
+      {heartbeat && (
+        <div className="flex items-center gap-3 mb-4 text-[11px]"
+          style={{ color: "var(--nwa-label-caption)" }}>
+          <span>心跳 {heartbeat.running ? "运行中" : heartbeat.enabled ? "已启用未运行" : "已关闭"}</span>
+          <span>提案间隔 {heartbeat.intent_interval}s</span>
+          <span>上次提案 {fmtTime(heartbeat.last_intent_time)}</span>
+        </div>
+      )}
+      {!!approvals.length && (
+        <div className="mb-4 settings-card" style={{ padding: 14 }}>
+          <p className="text-[13px] font-medium mb-2"
+            style={{ color: "var(--nwa-label-primary)" }}>
+            待人工确认的 L3 动作（{approvals.length}）
+          </p>
+          <p className="text-[11px] mb-3" style={{ color: "var(--nwa-label-caption)" }}>
+            未批准前不会发送消息；批准与拒绝都会写入审计。
+          </p>
+          <div className="space-y-2">
+            {approvals.map((a) => (
+              <div key={a.id} className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs" style={{ color: "var(--nwa-label-secondary)" }}>
+                    <Badge tone="red">L{a.risk}</Badge> {a.target} · {a.operation}
+                  </p>
+                  <p className="text-[11px] mt-1" style={{ color: "var(--nwa-label-primary)" }}>
+                    {a.preview}
+                  </p>
+                  <p className="text-[10.5px] mt-0.5"
+                    style={{ color: "var(--nwa-label-caption)" }}>
+                    {fmtTime(a.created_at)} · {a.id}
+                  </p>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <button className="btn btn-secondary text-xs" onClick={() => decide(a.id, false)}>
+                    拒绝
+                  </button>
+                  <button className="btn btn-primary text-xs" onClick={() => decide(a.id, true)}>
+                    批准并发送
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {!!messages.length && (
+        <div className="mb-4 settings-card" style={{ padding: 14 }}>
+          <p className="text-[13px] font-medium mb-2"
+            style={{ color: "var(--nwa-label-primary)" }}>
+            已发送的主动消息（最近 {messages.length} 条）
+          </p>
+          {messages.slice(0, 5).map((m, i) => (
+            <div key={`${m.ts}-${i}`} className="flex gap-3 text-[11px] mb-1.5">
+              <span className="shrink-0" style={{ color: "var(--nwa-label-caption)" }}>
+                {fmtTime(m.ts)}
+              </span>
+              <span style={{ color: "var(--nwa-label-secondary)" }}>{m.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="mb-4">
+        <SegmentedControl value={status} onChange={setStatus} options={[
+          { value: "all", label: "全部" },
+          { value: "proposed", label: "待裁决" },
+          { value: "allowed", label: "已获准" },
+          { value: "needs_confirmation", label: "待确认" },
+          { value: "blocked", label: "已拦截" },
+        ]} />
+      </div>
+      {busy ? <div className="flex justify-center py-10"><Spinner /></div> : intents.length ? (
+        <div className="space-y-2.5">
+          {intents.map((it) => (
+            <div key={it.id} className="settings-card" style={{ padding: 14 }}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium"
+                    style={{ color: "var(--nwa-label-primary)" }}>
+                    {it.type === "social" ? "沟通意图" : it.type === "explore" ? "探索意图" : it.type}
+                  </p>
+                  <p className="text-xs mt-1" style={{ color: "var(--nwa-label-secondary)" }}>
+                    {it.goal}
+                  </p>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <Badge tone={riskTone(it.risk_estimate)}>{it.risk_name || `L${it.risk_estimate}`}</Badge>
+                  <Badge tone={intentTone(it.status)}>{it.status}</Badge>
+                </div>
+              </div>
+              <p className="text-[11px] mt-2" style={{ color: "var(--nwa-label-caption)" }}>
+                理由：{it.reason}
+              </p>
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {(it.required_assets || []).map((r, i) => (
+                  <Badge key={`${r.asset_id}-${i}`}>{r.asset_id} · {r.operation}</Badge>
+                ))}
+                {Object.entries(it.evidence || {}).map(([k, v]) => (
+                  <Badge key={k} tone="acc">{k} {typeof v === "number" ? v.toFixed(2) : v}</Badge>
+                ))}
+              </div>
+              {!!it.decisions?.length && (
+                <p className="text-[11px] mt-2" style={{ color: "var(--nwa-label-caption)" }}>
+                  裁决：{it.decisions.map((d) => String(d.reason || d.decision || d)).join("；")}
+                </p>
+              )}
+              <p className="text-[10.5px] mt-2" style={{ color: "var(--nwa-label-caption)" }}>
+                {fmtTime(it.created_at)} · 仅提案，未执行
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : <EmptyState text="暂无意图提案（心跳会按间隔自动生成）" icon={<Sparkles size={24} />} />}
+    </SettingsCard>
+  );
+};
+
+// ============ 执行审计 ============
+const outcomeTone = (outcome: string): BadgeTone =>
+  outcome === "success" ? "green" : outcome === "blocked" ? "red"
+    : outcome === "failed" || outcome === "error" ? "amber" : "dim";
+
+export const AuditPanel: React.FC = () => {
+  const [entries, setEntries] = React.useState<AuditEntry[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const [source, setSource] = React.useState("all");
+
+  const refresh = React.useCallback(async () => {
+    setBusy(true);
+    try {
+      const r = await api.get<{ entries: AuditEntry[]; error?: string }>("/api/audit?limit=100");
+      setEntries(r.entries || []);
+      if (r.error) toast(r.error, "err");
+    } catch (e: any) { toast(e.message, "err"); }
+    setBusy(false);
+  }, []);
+  React.useEffect(() => { refresh(); }, [refresh]);
+
+  const rows = entries.filter((e) => source === "all" || e.trigger_source === source);
+  return (
+    <SettingsCard title="执行审计" sub="所有技能执行尝试（含被拦截的）都留痕"
+      right={
+        <button className="btn btn-secondary" onClick={refresh}><RefreshCw size={14} /> 刷新</button>
+      }>
+      <div className="mb-4">
+        <SegmentedControl value={source} onChange={setSource} options={[
+          { value: "all", label: "全部" },
+          { value: "user", label: "用户" },
+          { value: "cron", label: "定时任务" },
+          { value: "proactive", label: "主动" },
+        ]} />
+      </div>
+      {busy ? <div className="flex justify-center py-10"><Spinner /></div> : rows.length ? (
+        <div className="space-y-2">
+          {rows.map((e, i) => (
+            <div key={`${e.ts}-${i}`} className="settings-card" style={{ padding: 12 }}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                  <Badge tone={outcomeTone(e.outcome)}>{e.outcome}</Badge>
+                  <Badge>{e.trigger_source}</Badge>
+                  <span className="text-[13px] truncate"
+                    style={{ color: "var(--nwa-label-primary)" }}>{e.skill}</span>
+                </div>
+                <span className="text-[11px] shrink-0"
+                  style={{ color: "var(--nwa-label-caption)" }}>{fmtTime(e.ts)}</span>
+              </div>
+              {e.query && (
+                <p className="text-[11px] mt-1.5 truncate"
+                  style={{ color: "var(--nwa-label-secondary)" }}>查询：{e.query}</p>
+              )}
+              {e.detail && (
+                <p className="text-[11px] mt-1" style={{ color: "var(--nwa-label-caption)" }}>
+                  {e.detail}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : <EmptyState text="暂无审计记录" icon={<ScrollText size={24} />} />}
     </SettingsCard>
   );
 };

@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .logging_config import get_logger
+from .nuwa_state import STATE_VECTOR_DIM
 
 logger = get_logger(__name__)
 
@@ -374,21 +375,28 @@ class QNetwork:
         return idx % self.state_dim  # 确保在范围内
 
 
-class NeuralNetwork(nn.Module):
-    """神经网络Q网络（PyTorch实现）"""
+if TORCH_AVAILABLE:
+    class NeuralNetwork(nn.Module):
+        """神经网络Q网络（PyTorch实现）"""
 
-    def __init__(self, state_dim: int, action_dim: int):
-        super().__init__()
-        self.fc1 = nn.Linear(state_dim, 128)
-        self.fc2 = nn.Linear(128, 128)
-        self.fc3 = nn.Linear(128, action_dim)
-        self.relu = nn.ReLU()
+        def __init__(self, state_dim: int, action_dim: int):
+            super().__init__()
+            self.fc1 = nn.Linear(state_dim, 128)
+            self.fc2 = nn.Linear(128, 128)
+            self.fc3 = nn.Linear(128, action_dim)
+            self.relu = nn.ReLU()
 
-    def forward(self, x):
-        x = self.relu(self.fc1(x))
-        x = self.relu(self.fc2(x))
-        x = self.fc3(x)
-        return x
+        def forward(self, x):
+            x = self.relu(self.fc1(x))
+            x = self.relu(self.fc2(x))
+            x = self.fc3(x)
+            return x
+else:
+    class NeuralNetwork:  # type: ignore[no-redef]
+        """PyTorch 缺失时的占位类；QNetwork 不会实例化它（use_torch=False）"""
+
+        def __init__(self, state_dim: int, action_dim: int):
+            raise RuntimeError("PyTorch 不可用，NeuralNetwork 不应被实例化")
 
 
 class SelfEvolutionRL:
@@ -419,7 +427,7 @@ class SelfEvolutionRL:
 
         # 默认配置
         self.config = {
-            "state_dim": 17,  # 状态维度（3个核心属性 + 8个情绪 + 2个驱动力 + 4个历史统计）
+            "state_dim": STATE_VECTOR_DIM,  # 状态维度由 17 维契约唯一决定
             "action_dim": 13,  # 动作维度（13个可调整参数）
             "learning_rate": 0.001,
             "gamma": 0.99,  # 折扣因子
@@ -476,52 +484,36 @@ class SelfEvolutionRL:
 
     def get_state_vector(self) -> np.ndarray:
         """
-        获取当前状态向量
+        获取当前状态向量（委托 17 维契约，不再自行拼装）
 
-        状态向量结构：
-        [核心属性(3) + 情绪(8) + 驱动力(2) + 历史统计(4)] = 17维
+        字段顺序由 `nuwa_state.STATE_VECTOR_FIELDS` 唯一决定：
+        1 energy + 1 entropy + 8 情绪 + 2 驱动力 + 1 rapport
+        + 3 神经递质 + 1 对话强度 = 17 维。
+
+        历史缺陷：此处曾自行拼装 [3 核心属性 + 8 情绪 + 2 驱动力 + 4 历史统计]，
+        维度恰好是 17 但语义与契约完全不同（把 rapport 放在索引 2、把神经递质
+        换成记忆统计），Q 网络学到的权重无法迁移。记忆统计如需进入状态，
+        必须扩展 `STATE_VECTOR_FIELDS` 契约，不得在此处偷偷塞入。
 
         Returns:
-            状态向量
+            状态向量（float32，长度 STATE_VECTOR_DIM）
         """
         if not NUMPY_AVAILABLE:
-            return np.array([0.5] * self.config["state_dim"])
+            return np.array([0.5] * STATE_VECTOR_DIM, dtype=np.float32)
 
         state = self.state_manager.get_state()
+        if not hasattr(state, "to_vector"):
+            raise TypeError(
+                "state_manager.get_state() 必须返回支持 to_vector() 的 NuwaState，"
+                "不得传入自行拼装的状态对象"
+            )
 
-        # 核心属性
-        core_attrs = [
-            state.energy,
-            state.system_entropy,
-            state.rapport,
-        ]
-
-        # 情绪谱（8维）
-        emotions = list(state.emotional_spectrum.values())
-
-        # 驱动力（2维）
-        drives = list(state.drives.values())
-
-        # 历史统计（4维）- 从记忆皮层获取
-        history_stats = [0.5, 0.5, 0.5, 0.5]  # 默认值
-        try:
-            if hasattr(self.memory_cortex, 'get_index_info'):
-                info = self.memory_cortex.get_index_info()
-                if info:
-                    # 使用记忆数量、平均相似度等作为统计
-                    memory_count = info.get('count', 0)
-                    normalized_count = min(memory_count / 1000.0, 1.0)
-                    history_stats = [normalized_count, 0.5, 0.5, 0.5]
-        except:
-            pass
-
-        # 组合状态向量
-        state_vector = np.array(core_attrs + emotions + drives + history_stats, dtype=np.float32)
-
-        # 确保在[0, 1]范围内
-        state_vector = np.clip(state_vector, 0.0, 1.0)
-
-        return state_vector
+        vector = state.to_vector()
+        if vector.shape[0] != STATE_VECTOR_DIM:
+            raise ValueError(
+                f"状态向量维度与契约不符：期望 {STATE_VECTOR_DIM}，实际 {vector.shape[0]}"
+            )
+        return np.clip(vector, 0.0, 1.0)
 
     def get_action_space(self) -> List[Dict[str, Any]]:
         """

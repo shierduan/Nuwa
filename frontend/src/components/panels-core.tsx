@@ -105,7 +105,7 @@ export const StatusPanel: React.FC = () => {
 
       {/* 情绪雷达 + 驱动力 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <SettingsCard title="情绪谱 (13 维)" sub="PID 调制 · 黎曼语义场演化">
+        <SettingsCard title="情绪谱 (8 维)" sub="17 维状态向量 · PID 调制 · 黎曼语义场演化">
           {st?.emotional_spectrum
             ? <RadarChart data={st.emotional_spectrum} />
             : <EmptyState text="暂无情绪数据" icon={<Activity size={24} />} />}

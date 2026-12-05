@@ -36,6 +36,8 @@ except ImportError:  # pragma: no cover - 直接脚本运行时的兜底
 
 logger = logging.getLogger(__name__)
 
+from .web_fetch import search_web, web_fetch
+
 # 目录注入时单条 description 的最大字符数（dsh 同款截断策略）
 CATALOG_DESC_MAX_CHARS = 500
 
@@ -276,6 +278,10 @@ class SkillRegistry:
     def get_skill(self, name: str) -> Optional[RegistrySkill]:
         return self._skills.get(name)
 
+    def register_external(self, skill: RegistrySkill) -> None:
+        """登记外部来源技能（如 MCP tool），复用同名冲突与启停状态逻辑"""
+        self._register(skill)
+
     def list_catalog(self, include_disabled: bool = True) -> List[Dict[str, Any]]:
         """技能目录：按名称排序的摘要列表"""
         skills = [s for s in self._skills.values() if include_disabled or s.enabled]
@@ -318,21 +324,79 @@ class SkillRegistry:
         return "\n".join(lines)
 
     def find_skill(self, query: str) -> Optional[RegistrySkill]:
-        """按名称/关键词模糊匹配（兼容旧 SkillManager.find_skill 语义）"""
+        """统一技能匹配（唯一事实来源，兼容旧 SkillManager.find_skill 语义）
+
+        依次尝试：精确名称 → Python AgentSkill.can_handle → 名称子串 →
+        关键词/描述打分。仅匹配启用且适用的技能，避免停用或被依赖校验
+        判为不适用的技能被自动执行。
+        """
         q = (query or "").lower().strip()
         if not q:
             return None
-        for name, s in self._skills.items():
-            if q == name.lower():
+        candidates = [s for s in self._skills.values() if s.enabled and s.eligible]
+
+        for s in candidates:
+            if q == s.name.lower():
                 return s
-        for name, s in self._skills.items():
-            if q in name.lower() or name.lower() in q:
+
+        # Python AgentSkill 原生语义（旧 SkillManager 优先走这一支）
+        for s in candidates:
+            ex = s.executor
+            if ex is not None and hasattr(ex, "can_handle"):
+                try:
+                    if ex.can_handle(query):
+                        return s
+                except Exception as e:  # noqa: BLE001 - 执行器异常不应阻断其他技能
+                    logger.warning("SkillRegistry: can_handle 失败 %s: %s", s.name, e)
+
+        for s in candidates:
+            if q in s.name.lower() or s.name.lower() in q:
                 return s
-        for name, s in self._skills.items():
-            hay = f"{name} {s.description}".lower()
-            if q in hay and s.enabled:
-                return s
-        return None
+
+        best: Optional[RegistrySkill] = None
+        best_score = 0
+        for s in candidates:
+            name = s.name.lower()
+            desc = (s.description or "").lower()
+            score = 0
+            keywords = [str(k).strip().lower() for k in (s.metadata.get("keywords") or [])]
+            keywords += name.replace("-", " ").replace("_", " ").split()
+            matched = [k for k in keywords if k and len(k) > 2 and k in q]
+            if matched:
+                score = max(score, int(len(matched) / max(1, len(keywords)) * 60))
+            if desc and any(kw in q for kw in desc.split() if len(kw) > 2):
+                score = max(score, 40)
+            if name == "find-skills" and any(kw in q for kw in ("find skill", "install skill", "找技能", "安装技能")):
+                score = max(score, 90)
+            if name == "multi-search-engine" and any(
+                kw in q for kw in ("search", "访问网站", "查询", "baidu", "google", "搜索", "website", "url")
+            ):
+                score = max(score, 90)
+            if score > best_score:
+                best, best_score = s, score
+        return best if best_score >= 40 else None
+
+    async def execute(
+        self,
+        skill: Any,
+        query: str,
+        emotion_state: Dict[str, float],
+        memory_context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """统一执行入口（旧 SkillManager.execute_skill 委托到这里）"""
+        if isinstance(skill, RegistrySkill):
+            ex = skill.executor
+            if ex is not None and hasattr(ex, "execute"):
+                return await ex.execute(query, emotion_state, memory_context)
+            builtin = BUILTIN_EXECUTORS.get(skill.name)
+            if builtin is not None:
+                return await builtin(skill, query, emotion_state, memory_context)
+            return _skill_error(f"技能 {skill.name} 未提供执行器（仅支持渐进式披露指令）")
+        if isinstance(skill, dict):
+            builtin = BUILTIN_EXECUTORS.get(str(skill.get("name", "")).lower())
+            if builtin is not None:
+                return await builtin(skill, query, emotion_state, memory_context)
+        return _skill_error("未知技能类型")
 
     # ------------------------------------------------------------------
     # 状态管理
@@ -369,6 +433,96 @@ class SkillRegistry:
             )
         except OSError as e:
             logger.warning("SkillRegistry: 保存技能状态失败: %s", e)
+
+
+def _skill_error(message: str) -> Dict[str, Any]:
+    return {
+        "success": False,
+        "result": {},
+        "emotion_update": {},
+        "memory_update": "",
+        "message": message,
+    }
+
+
+async def _execute_multi_search_engine(
+    skill: Any,
+    query: str,
+    emotion_state: Dict[str, float],
+    memory_context: Dict[str, Any],
+) -> Dict[str, Any]:
+    """内置执行器：multi-search-engine（从 SkillManager 迁移，保留原行为）"""
+    import re
+
+    skill_name = getattr(skill, "name", None)
+    skill_desc = getattr(skill, "description", None)
+    if isinstance(skill, dict):
+        skill_name = skill_name or skill.get("name", "")
+        skill_desc = skill_desc or skill.get("description", "")
+
+    url_pattern = r"(https?://)?(www\.)?([a-zA-Z0-9-]+\.[a-zA-Z]{2,})(/[^\s]*)?"
+    urls = re.findall(url_pattern, query)
+    domain_pattern = r"(baidu|google|bing|github|stackoverflow)\.com"
+    domains = re.findall(domain_pattern, query.lower())
+
+    if urls or domains:
+        target_url = urls[0][2] if urls else (domains[0] + ".com" if domains else "")
+        if not target_url.startswith("http"):
+            target_url = "https://" + target_url
+        fetch_result = await web_fetch({"url": target_url})
+        if fetch_result.get("success"):
+            data = fetch_result.get("data") or {}
+            title = data.get("title", "未知页面")
+            description = data.get("description", "无描述")
+            content = data.get("content", "无内容")[:200] + "..." if data.get("content") else "无内容"
+            return {
+                "success": True,
+                "result": {"skill_name": skill_name, "description": skill_desc,
+                           "target_url": target_url,
+                           "page_info": {"title": title, "description": description}},
+                "emotion_update": {"joy": 0.1, "anticipation": 0.1},
+                "memory_update": f"使用 multi-search-engine 访问了 {target_url}，页面标题: {title}",
+                "message": f"我已经使用 multi-search-engine 技能访问了 {target_url}。\n\n页面标题: {title}\n描述: {description}\n\n内容摘要: {content}",
+            }
+        return {
+            "success": False,
+            "result": {"skill_name": skill_name, "description": skill_desc, "target_url": target_url},
+            "emotion_update": {"sadness": 0.1},
+            "memory_update": f"使用 multi-search-engine 访问 {target_url} 失败",
+            "message": f"访问 {target_url} 失败: {fetch_result.get('message')}",
+        }
+
+    search_query = query.lower().replace("search", "").replace("搜索", "").strip()
+    if search_query:
+        result = await search_web(search_query, engine="google")
+        if result.get("success"):
+            return {
+                "success": True,
+                "result": {"skill_name": skill_name, "description": skill_desc, "search_query": search_query},
+                "emotion_update": {"joy": 0.1, "anticipation": 0.1},
+                "memory_update": f"使用 multi-search-engine 搜索了 '{search_query}'",
+                "message": f"我已经使用 multi-search-engine 技能搜索了 '{search_query}'。\n\n搜索结果: {(result.get('data') or {}).get('title', '无结果')}",
+            }
+        return {
+            "success": False,
+            "result": {"skill_name": skill_name, "description": skill_desc, "search_query": search_query},
+            "emotion_update": {"sadness": 0.1},
+            "memory_update": f"使用 multi-search-engine 搜索 '{search_query}' 失败",
+            "message": f"搜索失败: {result.get('message')}",
+        }
+    return {
+        "success": True,
+        "result": {"skill_name": skill_name, "description": skill_desc},
+        "emotion_update": {"joy": 0.05},
+        "memory_update": f"使用了 {skill_name} 技能进行搜索",
+        "message": "我可以使用 multi-search-engine 技能帮你搜索信息。你想访问哪个网站或搜索什么内容？支持百度、谷歌、必应等 17 个搜索引擎。",
+    }
+
+
+#: 内置执行器表：SKILL.md 技能只要名字命中即可执行，无需 Python 插件
+BUILTIN_EXECUTORS = {
+    "multi-search-engine": _execute_multi_search_engine,
+}
 
 
 def _strip_frontmatter(raw: str) -> str:

@@ -1869,6 +1869,61 @@ def test_channel(channel_name):
         print_error(f"测试消息渠道失败: {e}")
 
 
+def approvals_command(args):
+    """L3 动作人工审批（与 WebUI 共用同一队列）"""
+    import asyncio
+
+    from nuwa_server.service import get_kernel
+
+    try:
+        kernel = get_kernel()
+    except Exception as e:
+        print_error(f"内核初始化失败: {e}")
+        return False
+
+    action = getattr(args, "approval_action", "list") or "list"
+    if action == "list":
+        rows = kernel.pending_approvals(limit=getattr(args, "limit", 50))
+        if not rows:
+            print_info("没有待确认的 L3 动作")
+            return True
+        print_info(f"待确认的 L3 动作（{len(rows)} 条）:")
+        for row in rows:
+            print(f"  [{row['id']}] {row['intent_type']} -> {row['target']} "
+                  f"({row['operation']}, L{row['risk']})")
+            print(f"      内容: {row['preview']}")
+            print(f"      创建: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row['created_at']))}")
+        return True
+
+    result = asyncio.run(kernel.decide_approval(
+        args.approval_id,
+        action == "approve",
+        decided_by="cli",
+        note=getattr(args, "note", "") or "",
+    ))
+    if result is None:
+        print_error("审批不存在或已终结")
+        return False
+    if action == "approve":
+        if result.get("executed"):
+            print_success(f"已批准并执行: {result['id']}")
+        else:
+            print_error(f"已批准但执行失败: {result.get('execution_detail', '')}")
+    else:
+        print_success(f"已拒绝: {result['id']}")
+    return True
+
+
+def mcp_serve_command(args):
+    """以 stdio JSON-RPC 暴露 Nuwa 能力为 MCP tools"""
+    from nuwa_core.mcp.server import serve
+    from nuwa_server.service import get_kernel
+
+    print_info("启动 Nuwa MCP Server（stdio，日志走 stderr）")
+    serve(get_kernel())
+    return True
+
+
 def channels_interactive():
     """
     消息渠道管理交互式界面
@@ -2054,6 +2109,20 @@ def main():
     channels_parser = subparsers.add_parser("channels", help="管理消息渠道")
     channels_parser.set_defaults(func=channels_interactive)
 
+    # L3 人工审批命令
+    approvals_parser = subparsers.add_parser("approvals", help="L3 动作人工审批")
+    approvals_parser.add_argument("approval_action", nargs="?", default="list",
+                                  choices=["list", "approve", "reject"], help="操作（默认 list）")
+    approvals_parser.add_argument("approval_id", nargs="?", help="审批 ID（approve/reject 时必填）")
+    approvals_parser.add_argument("--note", default="", help="裁决备注")
+    approvals_parser.add_argument("--limit", type=int, default=50, help="列表条数")
+    approvals_parser.set_defaults(func=approvals_command)
+
+    # MCP Server 命令
+    mcp_parser = subparsers.add_parser("mcp", help="MCP 接入")
+    mcp_parser.add_argument("mcp_action", nargs="?", default="serve", choices=["serve"])
+    mcp_parser.set_defaults(func=mcp_serve_command)
+
     # 交互式模式命令
     interactive_parser = subparsers.add_parser("interactive", help="进入交互式模式")
     interactive_parser.set_defaults(func=interactive_mode)
@@ -2096,6 +2165,10 @@ def main():
         elif args.command == "channels":
             channels_interactive()
             success = True
+        elif args.command == "approvals":
+            success = approvals_command(args)
+        elif args.command == "mcp":
+            success = mcp_serve_command(args)
         elif args.command == "interactive":
             interactive_mode()
             success = True

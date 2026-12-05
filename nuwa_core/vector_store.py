@@ -141,7 +141,7 @@ class ZvecStore(MemoryStore):
     #: zvec 标量字段定义（nullable=True 兼容历史数据缺失字段）
     SCALAR_FIELDS = [
         ("text", "STRING"),           # 记忆正文（带时间戳前缀）
-        ("emotion_vector", "STRING"),  # JSON 字符串（13 维情绪向量）
+        ("emotion_vector", "STRING"),  # JSON 字符串（8 维情绪谱，非 17 维状态向量）
         ("emotions", "STRING"),        # JSON 字符串（情绪标签字典）
         ("importance", "FLOAT"),
         ("timestamp", "INT64"),

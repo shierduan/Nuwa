@@ -6,8 +6,8 @@
 当前内容：
 
 - `adaptive_pid` —— PID + 简化版 PPO 参数自适应。
-  内核未使用；且其 PPO 按 17 维建网，与 `NuwaState.to_vector()` 的 13 维不一致，
-  启用前须先完成维度契约对齐（见 PLAN.md 批次 4）。
+  内核未使用；维度契约已对齐：PPO 按 `STATE_VECTOR_DIM`（17 维）建网，
+  状态向量委托 `NuwaState.to_vector()`。
 
 使用方式（需显式导入）::
 

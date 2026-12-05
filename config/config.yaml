@@ -104,3 +104,14 @@ server:
   port: 9119
   auth_token: ""  # 非空时所有 API 需携带 X-Auth-Token
 
+# MCP（Model Context Protocol）
+# Server 侧固定暴露记忆/状态/技能目录（均经能力网关裁决）；
+# Client 侧按需启动外部 Server，tools 会注册为统一技能。
+mcp:
+  servers: []
+  # - name: example
+  #   command: python
+  #   args: ["-m", "my_mcp_server"]
+  #   env: {}
+  #   enabled: true
+

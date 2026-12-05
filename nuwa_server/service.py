@@ -82,8 +82,18 @@ def get_session_store():
 
 
 def get_skill_registry():
-    """统一技能注册表单例（与内核内实例独立，供管理面板 CRUD 使用）"""
+    """统一技能注册表：优先复用内核实例，管理面板与执行链路共用同一份
+
+    批次 6 前 WebUI 与内核各持一个 SkillRegistry，页面显示的技能与
+    process_input 实际匹配/执行的可能不是同一份，且冲突/加载失败记录也不一致。
+    """
     global _registry
+    try:
+        registry = getattr(get_kernel(), "skill_registry", None)
+        if registry is not None:
+            return registry
+    except Exception:  # noqa: BLE001 - 内核不可用时退回独立实例
+        pass
     if _registry is None:
         from nuwa_core.skills.skill_registry import SkillRegistry
         cfg = get_config()
@@ -113,6 +123,13 @@ def get_kernel():
             cache_ttl=cfg.get("cache_ttl", 300),
             max_tokens=cfg.get("llm_max_tokens", 4096),
         )
+        # WebUI 默认没有飞书/钉钉渠道实例：把经批准的主动消息写入本地收件箱，
+        # 保证“批准 → 发送 → 可观测”的闭环成立；CLI 注入的回调不会被覆盖。
+        if getattr(_kernel, "on_message_callback", None) is None:
+            from nuwa_core.proactive_inbox import get_proactive_inbox
+            _kernel.on_message_callback = get_proactive_inbox(
+                cfg.get("data_dir", "data"), cfg.get("project_name", "nuwa")
+            ).record
         _kernel_started_at = time.monotonic()
         logger.info("内核已初始化 (llm_available=%s)", getattr(_kernel, "_llm_available", False))
     return _kernel

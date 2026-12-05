@@ -21,7 +21,7 @@ import sys
 import tempfile
 
 
-from nuwa_core.nuwa_state import NuwaState
+from nuwa_core.nuwa_state import NuwaState, STATE_VECTOR_DIM, STATE_VECTOR_FIELDS
 from nuwa_core.drive_system import BioRhythm
 
 PASS = 0
@@ -36,6 +36,7 @@ def check(name: str, cond: bool, detail: str = ""):
     else:
         FAIL += 1
         print(f"  [FAIL] {name}  {detail}")
+        raise AssertionError(f"{name}  {detail}")
 
 
 def make_rhythm(**neuro) -> BioRhythm:
@@ -176,11 +177,13 @@ def test_convergence():
 
 
 def test_state_vector_unchanged():
-    """13 维向量契约不变（设计哲学不动）"""
-    print("\n--- 9. 13 维状态向量契约不变 ---")
+    """17 维向量契约不变（设计哲学不动）"""
+    print("\n--- 9. 17 维状态向量契约不变 ---")
     state = NuwaState()
     vec = state.to_vector()
-    check("向量维度仍为 13", len(vec) == 13, f"dim={len(vec)}")
+    check("向量维度仍为 17", len(vec) == STATE_VECTOR_DIM == 17, f"dim={len(vec)}")
+    check("契约字段与向量长度一致", len(STATE_VECTOR_FIELDS) == len(vec),
+          f"fields={len(STATE_VECTOR_FIELDS)}, dim={len(vec)}")
 
 
 def main():

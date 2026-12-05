@@ -2,19 +2,22 @@
 import React from "react";
 import {
   Activity, BarChart3, Bot, CalendarClock, Database, FileText,
-  LayoutDashboard, Puzzle, Settings,
+  LayoutDashboard, Puzzle, ScrollText, Settings, Shield, Sparkles,
 } from "lucide-react";
 import { useApp, PanelKey } from "./store";
 import { Dialog, ToastHost } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPanel } from "./components/ChatPanel";
 import { StatusPanel, SkillsPanel, SessionsPanel } from "./components/panels-core";
-import { MemoryPanel, ConfigPanel, AnalyticsPanel, CronPanel, LogsPanel } from "./components/panels-admin";
+import {
+  MemoryPanel, ConfigPanel, AnalyticsPanel, CronPanel, LogsPanel,
+  AssetsPanel, IntentsPanel, AuditPanel,
+} from "./components/panels-admin";
 
 /** 各管理面板对话框的标题 / 副标题 / 图标 */
 const DIALOG_META: Record<Exclude<PanelKey, "chat">, { title: string; sub?: string; icon: React.ReactNode }> = {
   status: {
-    title: "内核状态", sub: "13 维情绪谱 · 生理状态 · 技能注册表",
+    title: "内核状态", sub: "8 维情绪谱 · 17 维状态向量 · 生理状态",
     icon: <Activity size={17} />,
   },
   skills: { title: "技能管理", sub: "三源合并技能目录", icon: <Puzzle size={17} /> },
@@ -24,6 +27,9 @@ const DIALOG_META: Record<Exclude<PanelKey, "chat">, { title: string; sub?: stri
   analytics: { title: "用量分析", sub: "Token 与会话统计", icon: <BarChart3 size={17} /> },
   cron: { title: "定时任务", sub: "周期性自主执行", icon: <CalendarClock size={17} /> },
   logs: { title: "日志查看器", sub: "运行时日志追踪", icon: <FileText size={17} /> },
+  assets: { title: "资产与授权", sub: "三类资产 · L0–L3 风险分级", icon: <Shield size={17} /> },
+  intents: { title: "意图提案", sub: "状态 → 提案 → 网关裁决（不执行）", icon: <Sparkles size={17} /> },
+  audit: { title: "执行审计", sub: "技能执行尝试与拦截留痕", icon: <ScrollText size={17} /> },
 };
 
 const DIALOG_PANELS: Record<Exclude<PanelKey, "chat">, React.FC> = {
@@ -35,6 +41,9 @@ const DIALOG_PANELS: Record<Exclude<PanelKey, "chat">, React.FC> = {
   analytics: AnalyticsPanel,
   cron: CronPanel,
   logs: LogsPanel,
+  assets: AssetsPanel,
+  intents: IntentsPanel,
+  audit: AuditPanel,
 };
 
 /** 模态对话框宿主：管理面板不是独立页面，而是侧栏图标触发的 Dialog */

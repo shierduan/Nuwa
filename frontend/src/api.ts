@@ -73,11 +73,49 @@ export interface MessageInfo {
 export interface SkillInfo {
   name: string; description: string; source: string; version?: string; enabled: boolean;
 }
+/** 资产清单项（/api/assets） */
+export interface AssetInfo {
+  id: string; name: string; category: "user" | "agent" | "delegated";
+  description?: string; risk: number; risk_name: string;
+  operations: string[]; resource?: string;
+  authorized: boolean; grant?: {
+    asset_id: string; operations: string[]; scope: string[];
+    expires_at: number | null; granted_at: number; note: string; revoked: boolean;
+  } | null;
+}
+/** 技能执行审计（/api/audit） */
+export interface AuditEntry {
+  ts: number; trigger_source: string; skill: string;
+  query: string; outcome: string; detail: string;
+}
+/** 已发送的主动消息（/api/proactive/messages） */
+export interface ProactiveMessage {
+  ts: number; channel: string; text: string;
+}
+/** L3 人工审批（/api/approvals） */
+export interface ApprovalInfo {
+  id: string; intent_id: string; intent_type: string;
+  target: string; operation: string; preview: string; risk: number;
+  created_at: number; status: string;
+  decided_at?: number | null; decided_by?: string; decision_note?: string;
+  executed_at?: number | null; execution_detail?: string;
+  executed?: boolean;
+}
+/** 意图提案 + 网关裁决（/api/intents） */
+export interface IntentInfo {
+  id: string; type: string; goal: string; reason: string;
+  required_assets: { asset_id: string; operation: string; reason?: string }[];
+  risk_estimate: number; risk_name: string;
+  evidence: Record<string, number>; created_at: number;
+  status: string; decisions: Record<string, unknown>[];
+}
 export interface StatusData {
   kernel: {
     available: boolean; llm_available: boolean; model: string; base_url: string;
     project: string; uptime_seconds?: number; uptime_hint?: string;
-    last_interaction_timestamp?: number; state: {
+    last_interaction_timestamp?: number;
+    heartbeat?: { enabled: boolean; running: boolean; intent_interval: number; last_intent_time: number };
+    state: {
       energy: number; system_entropy: number; rapport: number;
       drives: Record<string, number>; emotional_spectrum: Record<string, number>;
     } | null;

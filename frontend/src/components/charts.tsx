@@ -1,4 +1,4 @@
-/** 13 维情绪 SVG 雷达图（dsh 配色：accent=deepseek，网格=发丝线） */
+/** 8 维情绪谱 SVG 雷达图（dsh 配色：accent=deepseek，网格=发丝线） */
 import React from "react";
 
 export const RadarChart: React.FC<{ data: Record<string, number>; size?: number }> =

@@ -60,8 +60,9 @@ def build_skill_instruction(skill_name: str, registry: Any) -> Optional[str]:
     # 依赖未满足的技能不应被注入正文（模型显式请求时同样拦截）
     if getattr(skill, "eligible", True) is False:
         return None
-    # 技能声明禁止模型自动调用时，拒绝注入正文
-    if (getattr(skill, "metadata", None) or {}).get("disable_model_invocation"):
+    # 技能声明禁止模型自动调用 / 用户不可调用时，拒绝注入正文
+    policy = getattr(skill, "metadata", None) or {}
+    if policy.get("disable_model_invocation") or policy.get("user_invocable") is False:
         return None
     body = registry.load_body(skill_name)
     if not body:

@@ -52,7 +52,7 @@ def _format_uptime(seconds: int) -> str:
 
 @router.get("/status")
 async def get_status() -> Dict[str, Any]:
-    """内核实时状态：能量/熵/亲密度/驱动力/13维情绪 + 技能注册表摘要"""
+    """内核实时状态：能量/熵/亲密度/驱动力/8 维情绪谱 + 17 维状态向量契约摘要"""
     data: Dict[str, Any] = {"kernel": None, "skills": {}, "sessions": {}}
     try:
         kernel = service.get_kernel()
@@ -351,6 +351,59 @@ async def generate_intents() -> Dict[str, Any]:
     except Exception as e:
         logger.exception("生成意图失败")
         raise HTTPException(500, f"生成意图失败: {e}")
+
+
+# ======================================================================
+# L3 人工审批（WebUI 与 CLI 共用同一队列）
+# ======================================================================
+
+@router.get("/approvals")
+async def list_approvals(
+    limit: int = Query(50, ge=1, le=200),
+    status: str = Query("pending", description="pending/approved/rejected/executed/failed/expired/all"),
+) -> Dict[str, Any]:
+    """待人工确认的 L3 动作提案（未批准前绝不执行）"""
+    try:
+        kernel = service.get_kernel()
+        return {"approvals": kernel.pending_approvals(limit=limit, status=status)}
+    except Exception as e:
+        logger.exception("读取审批队列失败")
+        return {"approvals": [], "error": str(e)}
+
+
+class ApprovalDecision(BaseModel):
+    approved: bool
+    decided_by: str = "webui"
+    note: str = ""
+
+
+@router.post("/approvals/{approval_id}/decide")
+async def decide_approval(approval_id: str, req: ApprovalDecision) -> Dict[str, Any]:
+    """人工批准或拒绝；批准后才调用主动消息通道并写审计"""
+    try:
+        kernel = service.get_kernel()
+        result = await kernel.decide_approval(
+            approval_id, req.approved, decided_by=req.decided_by, note=req.note
+        )
+        if result is None:
+            raise HTTPException(404, "审批不存在或已终结")
+        return {"ok": True, "approval": result}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("审批裁决失败")
+        raise HTTPException(500, f"审批裁决失败: {e}")
+
+
+@router.get("/proactive/messages")
+async def list_proactive_messages(limit: int = Query(50, ge=1, le=200)) -> Dict[str, Any]:
+    """经批准后已发送的主动消息（WebUI 默认落在本地收件箱）"""
+    try:
+        from nuwa_core.proactive_inbox import get_proactive_inbox
+        return {"messages": get_proactive_inbox().read(limit=limit)}
+    except Exception as e:
+        logger.exception("读取主动消息失败")
+        return {"messages": [], "error": str(e)}
 
 
 # ======================================================================

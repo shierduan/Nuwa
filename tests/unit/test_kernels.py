@@ -8,6 +8,7 @@
 此处按当前真实 API 重写；测试的是**当前实现的行为**，不是历史行为。
 """
 
+import numpy as np
 import pytest
 
 from nuwa_core.nuwa_state import (
@@ -250,3 +251,40 @@ class TestPIDController:
         assert all(o == o for o in outputs)  # 无 NaN
         # 积分项有抗饱和钳制，输出不应无限增长
         assert abs(outputs[-1]) < abs(outputs[0]) * 100 + 100
+
+
+# ======================================================================
+# SelfEvolutionRL：不得自行拼装状态向量
+# ======================================================================
+
+class TestSelfEvolutionVector:
+    """自我进化模块必须委托 17 维契约，不能靠维度巧合蒙混"""
+
+    def test_state_vector_delegates_to_contract(self):
+        from types import SimpleNamespace
+
+        from nuwa_core.self_evolution_rl import SelfEvolutionRL
+
+        state = NuwaState()
+        rl = SelfEvolutionRL(
+            state_manager=SimpleNamespace(get_state=lambda: state),
+            memory_cortex=None,
+            llm_client=None,
+        )
+        assert rl.config["state_dim"] == STATE_VECTOR_DIM == 17
+        np.testing.assert_allclose(rl.get_state_vector(), state.to_vector())
+        assert rl.get_state_vector().shape == (STATE_VECTOR_DIM,)
+
+    def test_rejects_non_nuwa_state(self):
+        """state_manager 返回不带 to_vector 的对象时必须显式失败"""
+        from types import SimpleNamespace
+
+        from nuwa_core.self_evolution_rl import SelfEvolutionRL
+
+        rl = SelfEvolutionRL(
+            state_manager=SimpleNamespace(get_state=lambda: object()),
+            memory_cortex=None,
+            llm_client=None,
+        )
+        with pytest.raises(TypeError, match="to_vector"):
+            rl.get_state_vector()

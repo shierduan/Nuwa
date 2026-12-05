@@ -13,6 +13,7 @@
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -340,11 +341,15 @@ class NuwaKernelAsync:
         self._gateway = CapabilityGateway(self._assets)
         # 意图引擎：状态 → 想做什么。只产出提案并提交网关裁决，从不执行。
         from .intent import IntentEngine
+        from .approval import ApprovalQueue
         self._intents = IntentEngine(self._gateway, audit=self._audit)
+        # L3 动作人工审批：WebUI 与 CLI 共用同一队列；只有人工批准后才会执行
+        self._approvals = ApprovalQueue()
         logger.info("技能系统已初始化，技能目录: %s", self.skills_dir)
 
         # 18. AgentSkills 初始化
         self.agent_skills = []
+        self._mcp_clients = []
         self._init_agent_skills()
         logger.info("AgentSkills 已初始化，加载了 %d 个技能", len(self.agent_skills))
 
@@ -373,6 +378,59 @@ class NuwaKernelAsync:
         """最近的意图提案（最新在前）"""
         return self._intents.recent(limit=limit, status=status)
 
+    # ==================== L3 人工审批 ====================
+
+    def pending_approvals(self, limit: int = 50,
+                          status: str = "pending") -> List[Dict[str, Any]]:
+        """审批队列（WebUI 与 CLI 共用）；默认只列待确认项"""
+        return self._approvals.list(status=status, limit=limit)
+
+    async def _queue_intent_approvals(self, proposals: List[Any]) -> int:
+        """把 needs_confirmation 的 L3 意图放入审批队列（不执行）"""
+        count = 0
+        for intent in proposals:
+            if getattr(intent, "status", "") != "needs_confirmation":
+                continue
+            approval = self._approvals.propose(intent)
+            if approval is not None:
+                count += 1
+                logger.info("🛂 L3 意图进入人工审批队列: %s -> %s",
+                            getattr(intent, "id", ""), approval.id)
+        return count
+
+    async def _execute_proactive_message(self, approval: Any) -> tuple:
+        """执行已批准的主动消息（唯一允许调用 on_message_callback 的入口）"""
+        callback = getattr(self, "on_message_callback", None)
+        if callback is None:
+            return False, "未配置主动消息回调（CLI 入口才会注入）"
+        try:
+            result = callback(approval.preview)
+            if inspect.isawaitable(result):
+                result = await result
+            return True, str(result or "已发送")[:200]
+        except Exception as e:  # noqa: BLE001 - 发送失败必须回填审批状态
+            return False, str(e)[:200]
+
+    async def decide_approval(self, approval_id: str, approved: bool,
+                              decided_by: str = "user", note: str = "") -> Optional[Dict[str, Any]]:
+        """人工批准/拒绝一条 L3 动作。批准后才会调用主动消息通道。"""
+        approval = self._approvals.decide(approval_id, approved, decided_by, note)
+        if approval is None:
+            return None
+        if not approved:
+            self._audit.record("user", "approval", approval.preview, "blocked",
+                               f"拒绝 {approval.id}: {note}")
+            return approval.to_dict()
+
+        success, detail = await self._execute_proactive_message(approval)
+        self._approvals.mark_executed(approval.id, success, detail)
+        self._audit.record(
+            "user", "approval", approval.preview,
+            "success" if success else "failed",
+            f"{approval.id} -> {approval.target}: {detail}",
+        )
+        return {**approval.to_dict(), "executed": success, "execution_detail": detail}
+
     def _init_agent_skills(self):
         """初始化统一技能注册表（Agent Skills / dsh 技能包 / Python AgentSkill 三源合并）
 
@@ -394,6 +452,17 @@ class NuwaKernelAsync:
                     self.agent_skills.append(skill.executor)
             logger.info("SkillRegistry: %d 个技能已注册 (冲突 %d)",
                         self.skill_registry.count(), len(self.skill_registry.get_conflicts()))
+            # MCP Client：把外部 Server 的 tools 注册为统一技能（共用网关裁决）
+            try:
+                from .config_manager import get_config
+                from .mcp.client import register_mcp_tools
+                mcp_cfg = get_config().get("mcp") or {}
+                self._mcp_clients = register_mcp_tools(
+                    self.skill_registry, mcp_cfg.get("servers") or []
+                )
+            except Exception as e:  # noqa: BLE001 - MCP 失败不应阻断内核
+                self._mcp_clients = []
+                logger.warning("MCP Client 接入失败: %s", e)
         except Exception as e:
             self.skill_registry = None
             logger.exception("SkillRegistry 初始化失败，技能目录注入不可用: %s", e)
@@ -434,6 +503,12 @@ class NuwaKernelAsync:
             self.save_state()
         except Exception as e:  # noqa: BLE001 - 停服时保存失败不应阻断退出
             logger.warning("心跳停止时保存状态失败: %s", e)
+        for client in getattr(self, "_mcp_clients", []) or []:
+            try:
+                client.close()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("关闭 MCP Client 失败: %s", e)
+        self._mcp_clients = []
         logger.info("💓 心跳循环已停止")
 
     async def _heartbeat_loop(self):
@@ -463,6 +538,8 @@ class NuwaKernelAsync:
                         for intent in proposals:
                             logger.info("💭 心跳意图提案: %s (%s)",
                                         intent.type, intent.status)
+                        # L3 只入队等待人工确认，绝不在这里执行
+                        await self._queue_intent_approvals(proposals)
                     except Exception as e:
                         logger.warning("心跳意图生成失败: %s", e)
 
@@ -855,7 +932,11 @@ class NuwaKernelAsync:
             # 导致配置的 skills_dir 可能完全不生效，且多个内核实例会互相覆盖单例。
             if self._skill_manager is None:
                 from .skills.skill_manager import SkillManager
-                self._skill_manager = SkillManager([self.skills_dir, "skills"])
+                # 批次 6 收敛：复用内核持有的 SkillRegistry，避免管理面板
+                # 与执行链路看到两份不同的技能目录。SkillManager 仅为薄适配层。
+                self._skill_manager = SkillManager(
+                    [self.skills_dir, "skills"], registry=getattr(self, "skill_registry", None)
+                )
 
             # 查找匹配的技能
             matched_skill = self._skill_manager.find_skill(user_input)
