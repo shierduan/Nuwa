@@ -286,9 +286,9 @@ class NuwaKernelAsync:
         if (config or {}).get("model_providers"):
             self.model_hub = ModelHub(config, base_url, api_key, model_name)
         self.llm_client = AsyncLLMClient(base_url, api_key, model_name)
-        self._llm_available = self.llm_client.is_available() or bool(
-            self.model_hub and self.model_hub.is_available()
-        )
+        # 对话可用性只取决于是否注册了模型端点；llm_client 留给记忆梦境等
+        # 遗留组件，不再承担对话（避免把 llm_model_name=auto 当真实模型名）。
+        self._llm_available = bool(self.model_hub and self.model_hub.is_available())
 
         if self._llm_available:
             logger.info("异步LLM客户端已初始化%s",
@@ -828,7 +828,7 @@ class NuwaKernelAsync:
                     "errors": ["未启用多模型聚合"]}
         report = await self.model_hub.refresh_discovered_models(
             provider_id=provider_id or None, only_empty=not force, force=force)
-        if report.get("added"):
+        if report.get("added") or report.get("metadata_updated"):
             self._register_model_assets()
         return report
 
@@ -862,9 +862,9 @@ class NuwaKernelAsync:
 
         self.model_hub = ModelHub(merged, base_url, api_key, model_name) if merged.get("model_providers") else None
         self.llm_client = AsyncLLMClient(base_url, api_key, model_name)
-        self._llm_available = self.llm_client.is_available() or bool(
-            self.model_hub and self.model_hub.is_available()
-        )
+        # 对话可用性只取决于是否注册了模型端点；llm_client 留给记忆梦境等
+        # 遗留组件，不再承担对话（避免把 llm_model_name=auto 当真实模型名）。
+        self._llm_available = bool(self.model_hub and self.model_hub.is_available())
         self.sync_client = self.llm_client.get_sync_wrapper() if self._llm_available else None
 
         # 遗留记忆组件持有同步客户端引用，热更新后同步替换
@@ -916,8 +916,12 @@ class NuwaKernelAsync:
                 logger.warning("热更新后模型目录嗅探失败: %s", e)
         return report
 
-    async def _resolve_model(self, messages: list, trigger_source: str = "user") -> Optional[ModelSpec]:
-        """解析本次调用的模型并过网关裁决；返回 None 表示被拦截"""
+    async def _resolve_model(self, messages: list, trigger_source: str = "user",
+                             model_override: str = "") -> Optional[ModelSpec]:
+        """解析本次调用的模型并过网关裁决；返回 None 表示被拦截
+
+        ``model_override`` 是对话台单次请求选择的模型；网关裁决对所有来源一致。
+        """
         if not self.model_hub:
             return None
         try:
@@ -926,7 +930,7 @@ class NuwaKernelAsync:
                 if msg.get("role") == "user":
                     last_text = str(msg.get("content") or "")
                     break
-            model = await self.model_hub.resolve(messages, last_text)
+            model = await self.model_hub.resolve(messages, last_text, model_override=model_override)
         except Exception as e:  # noqa: BLE001
             logger.warning("模型解析失败: %s", e)
             self._audit_skill(trigger_source, "model.resolve", "", "error", str(e)[:200])
@@ -1107,20 +1111,23 @@ class NuwaKernelAsync:
         return result
 
     async def _call_llm_with_cache(self, messages: list, temperature: float = 0.7,
-                                   trigger_source: str = "user", **kwargs) -> Optional[str]:
+                                   trigger_source: str = "user",
+                                   model_override: str = "", **kwargs) -> Optional[str]:
         """调用LLM（带智能缓存 + 多模型路由 + 网关裁决）"""
         if not self._llm_available:
             return None
 
-        # 多模型：解析本次模型（auto 时由 LLM 自主决策）并过网关裁决
-        model = None
-        if self.model_hub:
-            model = await self._resolve_model(messages, trigger_source)
-            if model is None:
-                return None
-            cache_model = model.id
-        else:
-            cache_model = self.model_name
+        # 对话只走已注册模型：不再把 llm_model_name（如 auto）当真实模型名发给端点。
+        # 未配置 model_providers 时明确报错，避免产生 404 这类误导性失败。
+        if not self.model_hub:
+            logger.error("未注册任何模型端点，拒绝对话调用（llm_model_name=%s）", self.model_name)
+            self._audit_skill(trigger_source, "model.call", self.model_name,
+                              "error", "未配置 model_providers，无可调用的注册模型")
+            return None
+        model = await self._resolve_model(messages, trigger_source, model_override=model_override)
+        if model is None:
+            return None
+        cache_model = model.id
 
         # 检查缓存（使用智能键）
         if self.enable_cache and self.cache_manager:
@@ -1130,14 +1137,10 @@ class NuwaKernelAsync:
                 logger.debug("使用缓存响应 (hash=%s...)", short_hash)
                 return cached
 
-        # 调用LLM
+        # 调用LLM（仅注册模型）
         try:
-            if self.model_hub and model:
-                response = await self.model_hub.chat_completions_create(
-                    model, messages=messages, temperature=temperature, **kwargs)
-            else:
-                response = await self.llm_client.chat_completions_create(
-                    messages=messages, temperature=temperature, **kwargs)
+            response = await self.model_hub.chat_completions_create(
+                model, messages=messages, temperature=temperature, **kwargs)
             response_text = response.choices[0].message.content.strip()
 
             # 存入缓存
@@ -1145,24 +1148,23 @@ class NuwaKernelAsync:
                 self.cache_manager.set_response_smart(messages, response_text, temperature, cache_model)
 
             # 审计：模型选择 + token 估计（计费模块未接入，先留痕）
-            if self.model_hub and model:
-                usage = getattr(response, "usage", None)
-                tokens = getattr(usage, "total_tokens", 0) if usage else 0
-                self._audit_skill(trigger_source, "model.call", model.id, "success",
-                                  f"selected={model.id} tokens={tokens} auto={self.model_hub.auto_mode}")
-                self._last_model_id = model.id
+            usage = getattr(response, "usage", None)
+            tokens = getattr(usage, "total_tokens", 0) if usage else 0
+            self._audit_skill(trigger_source, "model.call", model.id, "success",
+                              f"selected={model.id} tokens={tokens} auto={self.model_hub.auto_mode}")
+            self._last_model_id = model.id
             return response_text
         except Exception as e:
             logger.exception("LLM调用失败: %s", e)
-            if self.model_hub and model:
-                self._audit_skill(trigger_source, "model.call", model.id, "error", str(e)[:200])
+            self._audit_skill(trigger_source, "model.call", model.id, "error", str(e)[:200])
             return None
 
     # ==================== 核心处理方法 ====================
 
     async def process_input(self, user_input: str, system_instruction: Optional[str] = None,
                             allow_skills: bool = True,
-                            trigger_source: str = "user") -> Dict[str, Any]:
+                            trigger_source: str = "user",
+                            model_override: str = "") -> Dict[str, Any]:
         """
         处理用户输入（统一异步版本）
 
@@ -1316,6 +1318,7 @@ class NuwaKernelAsync:
                 prompt,
                 temperature=self.temperature,
                 trigger_source=trigger_source,
+                model_override=model_override,
                 max_tokens=self.max_tokens
             )
 
@@ -1366,7 +1369,9 @@ class NuwaKernelAsync:
             "skill_result": skill_result,  # 新增：技能执行结果
         }
 
-    async def process_input_stream(self, user_input: str, websocket, system_instruction: Optional[str] = None):
+    async def process_input_stream(self, user_input: str, websocket,
+                                   system_instruction: Optional[str] = None,
+                                   model_override: str = ""):
         """
         流式处理用户输入（WebSocket版本）
 
@@ -1374,6 +1379,7 @@ class NuwaKernelAsync:
             user_input: 用户输入文本
             websocket: WebSocket连接对象
             system_instruction: 系统指令
+            model_override: 单次请求指定的模型（auto / 模型 ID），经网关裁决
         """
         if not self._llm_available:
             error_msg = {"type": "error", "content": "LLM客户端不可用"}
@@ -1403,18 +1409,32 @@ class NuwaKernelAsync:
         # 构建Prompt
         prompt = self._build_prompt(user_input, memories, system_instruction)
 
-        # 流式调用LLM
+        # 对话只走已注册模型：流式链路同样过 ModelHub 与网关，不回落单模型直连
+        if not self.model_hub:
+            await websocket.send(json.dumps(
+                {"type": "error", "content": "未配置 model_providers，无可调用的注册模型"},
+                ensure_ascii=False))
+            await websocket.send(json.dumps({"type": "stream_end"}))
+            return
+        model = await self._resolve_model(prompt, "user", model_override=model_override)
+        if model is None:
+            error_msg = {"type": "error", "content": "所选模型不可用或未授权"}
+            await websocket.send(json.dumps(error_msg, ensure_ascii=False))
+            await websocket.send(json.dumps({"type": "stream_end"}))
+            return
+
+        # 流式调用LLM（仅注册模型）
         try:
-            response_stream = await self.llm_client.chat_completions_create(
-                messages=prompt,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-                stream=True
-            )
+            response_stream = await self.model_hub.chat_completions_create(
+                model, messages=prompt, temperature=self.temperature,
+                max_tokens=self.max_tokens, stream=True)
 
             full_response = ""
 
             async for chunk in response_stream:
+                # 流式末尾可能只有 usage、没有 choices（OpenAI 兼容差异）
+                if not getattr(chunk, "choices", None):
+                    continue
                 if chunk.choices[0].delta.content:
                     content = chunk.choices[0].delta.content
                     full_response += content
@@ -1424,6 +1444,13 @@ class NuwaKernelAsync:
                     await websocket.send(json.dumps(stream_msg))
 
                     # TTS处理（如果启用）
+
+            usage = getattr(response_stream, "usage", None)
+            tokens = getattr(usage, "total_tokens", 0) if usage else 0
+            self._audit_skill("user", "model.call", model.id, "success",
+                              f"selected={model.id} tokens={tokens} stream=1")
+            self._last_model_id = model.id
+
             # 发送结束标志
             await websocket.send(json.dumps({"type": "stream_end"}))
 

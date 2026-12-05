@@ -165,7 +165,7 @@ graph_data = cortex.export_graph(limit=300)
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/chat` | SSE 流式对话，事件：`meta` → `delta`* → `skill_loaded`? → `done` / `error` |
+| POST | `/api/chat` | SSE 流式对话；body 可带 `model`（`auto` 或已注册模型 ID，单次生效）；事件：`meta` → `delta`* → `skill_loaded`? → `done` / `error` |
 | GET/POST | `/api/sessions` | 会话列表 / 新建会话 |
 | GET/PUT/DELETE | `/api/sessions/{sid}` | 会话详情 / 改名 / 删除 |
 | GET | `/api/search` | 消息全文搜索 |
@@ -196,7 +196,7 @@ graph_data = cortex.export_graph(limit=300)
 
 关于 SSE：`/api/chat` 用 `event: <name>\ndata: <json>` 格式。`skill_loaded` 事件在流式过程中累积到列表，随 `done` 事件前的处理一并发给用户端，并非在技能触发瞬间单独推送。
 
-管理面板侧边栏共 **12 个面板入口**：状态、技能、模型路由、会话、记忆、分析、定时任务、日志、配置、资产、意图、审计；另有主聊天界面。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
+管理面板侧边栏共 **12 个面板入口**：状态、技能、模型路由、会话、记忆、分析、定时任务、日志、配置、资产、意图、审计；另有主聊天界面。对话台顶部有模型选择器：`auto · 自主选择` 或指定已注册模型（含用户资产），选择只影响当前浏览器并随每次请求发送，服务端仍按资产授权裁决。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
 
 ## 技能系统
 
@@ -237,7 +237,7 @@ hits = client.recall("周末爱好", top_k=3)
 
 | 段落 | 关键字段 |
 | --- | --- |
-| LLM | `llm_base_url`、`llm_api_key`、`llm_model_name`、`llm_temperature`、`llm_max_tokens`；保存后重建客户端，无需重启 |
+| LLM | `model_providers`（唯一模型入口，须注册模型后才能对话）、`llm_model_name`（`auto` 或具体模型 ID）、`llm_temperature`、`llm_max_tokens`；`llm_api_key` 仅作为 provider 未配置密钥时的回退；单模型直连路径已移除，保存后立即生效 |
 | 多模型聚合 | `model_providers`（多 OpenAI 兼容端点，支持 `/models` 自动嗅探）、`model_auto_discover`/`auto_discover`（自动嗅探开关）、`models`（模型归属 / 能力描述）、`model_decision_model`（auto 决策模型）；保存后重建 `ModelHub` 立即生效，`llm_model_name: auto` 启用自主选择 |
 | 需重启 | `server`、`project_name`、`data_dir`、`model_dir`、`mcp`、`channels`、`metrics_port`；这些配置涉及监听端口、存储路径或外部连接，保存后不会热更新 |
 | 生物节律 | `energy_recovery_rate`、`energy_consumption_base`、`energy_consumption_system`、`energy_critical_threshold` |

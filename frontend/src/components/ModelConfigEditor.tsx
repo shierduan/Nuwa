@@ -94,38 +94,17 @@ export const ModelConfigEditor: React.FC<{
   };
 
   return (
-    <SettingsCard title="模型路由与注册" sub="单模型连接 / 多 API 聚合 · owner 决定归属（agent 自主 / user 需授权）"
+    <SettingsCard title="模型路由与注册" sub="多 API 聚合 · owner 决定归属（agent 自主 / user 需授权）"
       right={<Badge tone={autoMode ? "acc" : "dim"}>{autoMode ? "auto 自主选模型" : "指定模型"}</Badge>}>
       <div className="space-y-5">
-        {/* 连接与生成参数：原独立「大模型」分组，已合并至此 */}
+        {/* 生成参数：连接地址/密钥只在 provider 内配置，单模型直连已移除 */}
         <div>
           <div className="flex items-center gap-1.5 mb-2">
             <Server size={13} style={{ color: "var(--nwa-accent)" }} />
-            <span className="section-title">连接与生成参数</span>
+            <span className="section-title">生成参数</span>
             <span className="text-[10px]" style={{ color: "var(--nwa-green-600)" }}>保存后立即生效</span>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
-            <div className="col-span-2">
-              <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>
-                API 地址（OpenAI 兼容端点）
-              </label>
-              <input className="field text-[11.5px] w-full" placeholder="https://api.example.com/v1"
-                value={config.llm_base_url || ""}
-                onChange={(e) => setField("llm_base_url", e.target.value)} />
-            </div>
-            <div className="col-span-2">
-              <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>
-                API 密钥
-                <span className="ml-1.5" style={{ color: "var(--nwa-label-caption)" }}>
-                  也可用 NUWA_LLM_API_KEY 环境变量注入
-                </span>
-              </label>
-              <input className="field text-[11.5px] w-full" autoComplete="off"
-                type={showSecrets ? "text" : "password"}
-                placeholder={!showSecrets && config.llm_api_key ? "••••••••" : "留空则使用环境变量"}
-                value={config.llm_api_key || ""}
-                onChange={(e) => setField("llm_api_key", e.target.value)} />
-            </div>
             <div>
               <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>温度</label>
               <input className="field text-[11.5px] w-full" type="number" min={0} max={2} step={0.1}
@@ -172,7 +151,7 @@ export const ModelConfigEditor: React.FC<{
           </div>
           {!providers.length ? (
             <p className="text-[11px] py-2" style={{ color: "var(--nwa-label-caption)" }}>
-              未配置端点时走单模型模式（使用上方「连接与生成参数」中的 API 地址 / 密钥）
+              必须至少添加一个 API 端点并注册模型才能对话；不再支持单模型直连
             </p>
           ) : (
             <p className="text-[11px] pb-2" style={{ color: "var(--nwa-label-caption)" }}>

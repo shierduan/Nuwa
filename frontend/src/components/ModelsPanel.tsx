@@ -7,6 +7,20 @@ import { Badge, EmptyState, SettingsCard, Spinner, toast } from "./ui";
 interface ModelInfo {
   id: string; provider_id: string; owner: string; capability: string;
   cost_hint: string; enabled: boolean;
+  metadata?: {
+    context_length?: number; max_output_length?: number;
+    input_modalities?: string[]; output_modalities?: string[];
+    owned_by?: string; businesses?: string[]; created?: number;
+  };
+}
+/** 浏览器可读的模型参数摘要 */
+export function modelParamText(m: Pick<ModelInfo, "metadata">): string {
+  const md = m.metadata || {};
+  const parts: string[] = [];
+  if (md.context_length) parts.push(`上下文 ${md.context_length.toLocaleString()}`);
+  if (md.max_output_length) parts.push(`输出上限 ${md.max_output_length.toLocaleString()}`);
+  if (md.input_modalities?.length) parts.push(`输入 ${md.input_modalities.join("/")}`);
+  return parts.join(" · ");
 }
 interface ProviderInfo {
   id: string; base_url: string; models: string[]; note: string; available: boolean;
@@ -66,11 +80,11 @@ export const ModelsPanel: React.FC = () => {
         }>
         {!data?.configured ? (
           <div className="py-4 space-y-2">
-            <p className="text-[13px]" style={{ color: "var(--nwa-label-primary)" }}>当前为单模型模式</p>
+            <p className="text-[13px]" style={{ color: "var(--nwa-label-primary)" }}>尚未注册模型端点</p>
             <p className="text-xs leading-relaxed" style={{ color: "var(--nwa-label-tertiary)" }}>
-              在「配置编辑 → 模型路由与注册」中填写 <code className="code-inline">model_providers</code> 即可启用多模型聚合；
-              将 <code className="code-inline">llm_model_name</code> 设为 <code className="code-inline">auto</code>
-              让 Nuwa 自己挑模型。保存后需重启服务。
+              在「配置编辑 → 模型路由与注册」中添加 API 端点并嗅探模型，或手动注册模型 ID；
+              路由模式设为 <code className="code-inline">auto</code> 让 Nuwa 自己挑模型。
+              未注册任何模型时对话不可用（单模型直连已移除）。
             </p>
           </div>
         ) : (
@@ -149,6 +163,11 @@ export const ModelsPanel: React.FC = () => {
                 {m.capability && (
                   <p className="text-[11px] mt-2" style={{ color: "var(--nwa-label-secondary)" }}>{m.capability}</p>
                 )}
+                {modelParamText(m) && (
+                  <p className="text-[10.5px] mt-1" style={{ color: "var(--nwa-label-caption)" }}>
+                    {modelParamText(m)}
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -156,7 +175,7 @@ export const ModelsPanel: React.FC = () => {
       </SettingsCard>
 
       <p className="text-[11px] leading-relaxed" style={{ color: "var(--nwa-label-caption)" }}>
-        点击「嗅探模型」会从已配置端点拉取 <code className="code-inline">/models</code> 目录（本次运行生效，写入配置需到「配置编辑」保存并重启）。
+        点击「嗅探模型」会从已配置端点拉取 <code className="code-inline">/models</code> 目录及模型参数（上下文/输出上限/模态），本次运行生效，写入配置需到「配置编辑」保存。
         每次调用（含 auto 决策）都经能力网关裁决并写入审计；审计记录选中模型与 token 估计。计费对接模块暂未接入。
       </p>
     </div>

@@ -127,6 +127,54 @@ def test_explicit_model_skips_decision():
     assert not fake.chat.completions.calls  # 未触发决策调用
 
 
+def test_request_model_override_wins_without_decision():
+    """对话台单次选择的模型应覆盖配置默认与 auto 决策"""
+    hub, fake = _hub_with_fake_clients()
+    selected = asyncio.run(hub.resolve(
+        [{"role": "user", "content": "hi"}], "hi", model_override="m1"))
+    assert selected.id == "m1"
+    assert not fake.chat.completions.calls  # 没有触发 auto 决策调用
+
+
+def test_request_model_override_auto_forces_decision():
+    cfg = {
+        "llm_model_name": "m1",
+        "model_providers": [{"id": "p1", "base_url": "http://p1", "api_key": "k", "models": ["m1", "m2"]}],
+        "models": [{"id": "m1", "provider_id": "p1"}, {"id": "m2", "provider_id": "p1"}],
+    }
+    hub = ModelHub(cfg)
+    hub._clients["p1"] = _FakeClient('{"model": "m2"}')
+    selected = asyncio.run(hub.resolve(
+        [{"role": "user", "content": "hi"}], "hi", model_override="auto"))
+    assert selected.id == "m2"
+
+
+def test_request_model_override_rejects_unknown_model():
+    hub, _ = _hub_with_fake_clients()
+    with pytest.raises(ValueError, match="未注册"):
+        asyncio.run(hub.resolve(
+            [{"role": "user", "content": "hi"}], "hi", model_override="not-registered"))
+
+
+def test_request_model_override_rejects_disabled_model():
+    hub, _ = _hub_with_fake_clients()
+    hub._models["m1"].enabled = False
+    with pytest.raises(ValueError, match="已禁用"):
+        asyncio.run(hub.resolve(
+            [{"role": "user", "content": "hi"}], "hi", model_override="m1"))
+
+
+def test_model_hub_clamps_max_tokens_from_catalog():
+    """嗅探到的 max_output_length 应约束调用参数，避免 400"""
+    hub, fake = _hub_with_fake_clients()
+    spec = ModelSpec(id="m1", provider_id="p1",
+                     metadata={"max_output_length": 8192})
+    assert hub.clamp_max_tokens(spec, 409600) == 8192
+    assert hub.clamp_max_tokens(spec, 1024) == 1024
+    asyncio.run(hub.chat_completions_create(spec, messages=[], max_tokens=409600))
+    assert fake.chat.completions.calls[-1]["max_tokens"] == 8192
+
+
 def test_chat_routes_to_model_provider():
     hub, fake = _hub_with_fake_clients()
     resp = asyncio.run(hub.chat_completions_create(
@@ -150,6 +198,21 @@ def test_normalize_api_base_url_rejects_invalid_values():
         normalize_api_base_url("")
     with pytest.raises(ValueError):
         normalize_api_base_url("ftp://example.com/v1")
+
+
+def test_model_metadata_from_pydantic_object():
+    """OpenAI SDK 的 /models 返回 pydantic 对象，扩展字段必须能读出来"""
+    from nuwa_core.model_hub import model_metadata_from_raw
+
+    class _FakeModel:
+        def model_dump(self):
+            return {"id": "m1", "created": 123, "context_length": 8192,
+                    "max_output_length": 2048, "input_modalities": ["text"]}
+
+    assert model_metadata_from_raw(_FakeModel()) == {
+        "created": 123, "context_length": 8192,
+        "max_output_length": 2048, "input_modalities": ["text"],
+    }
 
 
 def test_discover_remote_models_uses_openai_sdk(monkeypatch):
@@ -186,9 +249,11 @@ def test_refresh_discovered_models_fills_only_empty_providers(monkeypatch):
     hub = ModelHub(cfg)
 
     async def fake_discover(base_url, api_key="", timeout=10.0):
-        return ["a", "b"] if "p1" in base_url else ["should-not-apply"]
+        if "p1" not in base_url:
+            return {"should-not-apply": {}}
+        return {"a": {"context_length": 4096}, "b": {"max_output_length": 1024}}
 
-    monkeypatch.setattr("nuwa_core.model_hub.discover_remote_models", fake_discover)
+    monkeypatch.setattr("nuwa_core.model_hub.discover_remote_model_catalog", fake_discover)
     report = asyncio.run(hub.refresh_discovered_models())
     assert report["added"] == 2
     assert report["providers"] == [{"id": "p1", "count": 2, "added": 2}]
@@ -199,6 +264,8 @@ def test_refresh_discovered_models_fills_only_empty_providers(monkeypatch):
     by_id = {m["id"]: m for m in hub.list_models()}
     assert by_id["a"]["owner"] == "agent"
     assert by_id["a"]["capability"] == "自动嗅探自 p1"
+    assert by_id["a"]["metadata"] == {"context_length": 4096}
+    assert by_id["b"]["metadata"] == {"max_output_length": 1024}
 
 
 def test_refresh_discovered_models_force_keeps_explicit_owner(monkeypatch):
@@ -209,13 +276,15 @@ def test_refresh_discovered_models_force_keeps_explicit_owner(monkeypatch):
     hub = ModelHub(cfg)
 
     async def fake_discover(base_url, api_key="", timeout=10.0):
-        return ["m", "new"]
+        return {"m": {"context_length": 8192}, "new": {}}
 
-    monkeypatch.setattr("nuwa_core.model_hub.discover_remote_models", fake_discover)
+    monkeypatch.setattr("nuwa_core.model_hub.discover_remote_model_catalog", fake_discover)
     report = asyncio.run(hub.refresh_discovered_models(force=True))
     assert report["added"] == 1
     by_id = {m["id"]: m for m in hub.list_models()}
     assert by_id["m"]["owner"] == "user"  # 显式归属不覆盖
+    assert by_id["m"]["capability"] == "私有"
+    assert by_id["m"]["metadata"] == {"context_length": 8192}  # 参数仍补齐
     assert by_id["new"]["owner"] == "agent"
 
 
@@ -268,6 +337,45 @@ def test_model_asset_owner_user_requires_grant(tmp_path):
     reg.grant("model.private", operations=["read", "execute"])
     assert gw.check_target("model.private", "execute", trigger_source="user").allowed
     assert not gw.check_target("model.private", "consume", trigger_source="user").allowed
+
+
+def test_kernel_chat_refuses_single_model_fallback():
+    """未注册模型时必须拒绝，不能把 llm_model_name=auto 当真实模型名发出去（404 根因）"""
+    from nuwa_core.nuwa_kernel_async import NuwaKernelAsync
+
+    kernel = SimpleNamespace(
+        model_hub=None, model_name="auto", _llm_available=True,
+        _audit_skill=lambda *args, **kwargs: None,
+    )
+    result = asyncio.run(NuwaKernelAsync._call_llm_with_cache(
+        kernel, [{"role": "user", "content": "hi"}]))
+    assert result is None
+
+
+def test_kernel_resolve_model_override_goes_through_gateway(tmp_path):
+    """内核解析单次选择的模型时必须过网关（用户资产未授权会被拦截）"""
+    from nuwa_core.nuwa_kernel_async import NuwaKernelAsync
+
+    hub, _ = _hub_with_fake_clients()
+    reg = AssetRegistry(tmp_path / "assets.json")
+    reg.register_asset(Asset(
+        id="model.m3", name="私有模型", kind=AssetKind.USER,
+        risk=RiskLevel.L3, operations=["read", "execute"],
+    ))
+    gw = CapabilityGateway(reg)
+    kernel = SimpleNamespace(
+        model_hub=hub, _gateway=gw,
+        _audit_skill=lambda *args, **kwargs: None,
+    )
+    # 用户资产模型未授权：返回 None（拦截），即使路由本身能解析成功
+    resolved = asyncio.run(NuwaKernelAsync._resolve_model(
+        kernel, [{"role": "user", "content": "hi"}], "user", model_override="m3"))
+    assert resolved is None
+
+    reg.grant("model.m3", operations=["read", "execute"])
+    resolved = asyncio.run(NuwaKernelAsync._resolve_model(
+        kernel, [{"role": "user", "content": "hi"}], "user", model_override="m3"))
+    assert resolved is not None and resolved.id == "m3"
 
 
 def test_non_side_effect_constant():

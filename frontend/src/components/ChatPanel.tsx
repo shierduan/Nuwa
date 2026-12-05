@@ -1,9 +1,29 @@
 /** 聊天主界面（dsh 范式）：标题行 + 消息流（用户淡蓝气泡 / assistant 平铺） + 浮动 composer */
 import React from "react";
-import { Bot, Send } from "lucide-react";
+import { Bot, Cpu, Send } from "lucide-react";
 import { api, MessageInfo } from "../api";
 import { useApp } from "../store";
+import { modelParamText } from "./ModelsPanel";
 import { renderMarkdown, StatusDot } from "./ui";
+
+/** 对话台模型选择：auto 交给 Nuwa 自主决策，或指定已注册模型（每次请求独立生效） */
+interface ChatModelInfo {
+  id: string; provider_id: string; owner: string; capability: string; enabled: boolean;
+  metadata?: {
+    context_length?: number; max_output_length?: number;
+    input_modalities?: string[]; output_modalities?: string[];
+  };
+}
+interface ChatModelsResponse {
+  configured: boolean; models: ChatModelInfo[]; auto_mode: boolean;
+  current: string; last_used: string;
+}
+const CHAT_MODEL_KEY = "nuwa_chat_model";
+
+function readSavedModel(): string {
+  try { return localStorage.getItem(CHAT_MODEL_KEY) || "auto"; }
+  catch { return "auto"; }
+}
 
 /** 用户消息：淡蓝气泡 R20 右对齐；assistant：无气泡平铺 */
 const MessageRow: React.FC<{ m: MessageInfo; streaming?: boolean }> = ({ m, streaming = false }) => {
@@ -53,6 +73,30 @@ export const ChatPanel: React.FC = () => {
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const llmOk = !!status?.kernel?.llm_available;
 
+  const [models, setModels] = React.useState<ChatModelInfo[]>([]);
+  const [modelConfigured, setModelConfigured] = React.useState(false);
+  const [selectedModel, setSelectedModel] = React.useState(readSavedModel);
+  const [usedModel, setUsedModel] = React.useState("");
+
+  const refreshModels = React.useCallback(async () => {
+    try {
+      const r = await api.get<ChatModelsResponse>("/api/models");
+      setModels((r.models || []).filter((m) => m.enabled));
+      setModelConfigured(!!r.configured);
+      setUsedModel(r.last_used || "");
+      // 保存的选择已失效（模型被删/禁用）时回退到 auto
+      if (selectedModel !== "auto" && !(r.models || []).some((m) => m.id === selectedModel && m.enabled)) {
+        setSelectedModel("auto");
+      }
+    } catch { /* 模型目录非关键数据，离线时沿用上次选择 */ }
+  }, [selectedModel]);
+  React.useEffect(() => { refreshModels(); }, [refreshModels]);
+
+  const changeModel = (value: string) => {
+    setSelectedModel(value);
+    try { localStorage.setItem(CHAT_MODEL_KEY, value); } catch { /* 忽略 */ }
+  };
+
   const toBottom = () => {
     requestAnimationFrame(() => {
       const el = scrollRef.current;
@@ -85,10 +129,12 @@ export const ChatPanel: React.FC = () => {
     try {
       await api.chatStream({
         sessionId: current, message: text, signal: ctrl.signal,
+        model: selectedModel || "auto",
         onEvent: (type, data) => {
           if (type === "meta") {
             setCurrent(data.session_id);
             if (data.title) setTitle(data.title);
+            if (data.model) setUsedModel(data.model);
           } else if (type === "delta") {
             acc += data.text;
             setLive({ role: "assistant", content: acc });
@@ -97,6 +143,7 @@ export const ChatPanel: React.FC = () => {
             setLive((l) => l ? { ...l, skill: data.skill } : l);
           } else if (type === "done") {
             setMessages((ms) => [...ms, { role: "assistant", content: data.reply }]);
+            if (data.model) setUsedModel(data.model);
             setLive(null); toBottom();
           } else if (type === "error") {
             setMessages((ms) => [...ms, { role: "assistant", content: `⚠️ ${data.message}` }]);
@@ -128,7 +175,30 @@ export const ChatPanel: React.FC = () => {
           style={{ color: "var(--nwa-label-secondary)" }}>
           {displayTitle}
         </span>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {modelConfigured && (
+            <div className="flex items-center gap-1.5" title={
+              selectedModel === "auto"
+                ? "每次对话由 Nuwa 自主选择模型"
+                : `固定调用 ${selectedModel}${usedModel ? ` · 上次实际使用 ${usedModel}` : ""}`
+            }>
+              <Cpu size={13} style={{ color: "var(--nwa-accent)" }} />
+              <select
+                className="field text-[11px] py-1 px-2"
+                style={{ width: 172, height: 28, cursor: "pointer" }}
+                value={selectedModel}
+                onChange={(e) => changeModel(e.target.value)}
+                disabled={busy}
+                aria-label="选择对话模型">
+                <option value="auto">auto · 自主选择</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id} title={modelParamText(m) || m.capability}>
+                    {m.id}{m.owner === "user" ? " · 用户资产" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <StatusDot ok={llmOk} />
           <span className="text-[11px]" style={{ color: "var(--nwa-label-tertiary)" }}>
             {llmOk ? "LLM 在线" : "LLM 离线"}

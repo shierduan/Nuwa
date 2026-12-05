@@ -66,12 +66,75 @@ def extract_model_ids(payload: Any) -> List[str]:
     return found
 
 
-async def discover_remote_models(base_url: str, api_key: str = "",
-                                 timeout: float = 10.0) -> List[str]:
-    """嗅探 OpenAI 兼容端点的模型目录（GET {base_url}/models）。
+def _model_obj_to_dict(item: Any) -> Any:
+    """OpenAI SDK 返回 pydantic 对象，统一转成 dict 以读取扩展字段"""
+    if hasattr(item, "model_dump"):
+        try:
+            return item.model_dump()
+        except Exception:  # noqa: BLE001
+            pass
+    if hasattr(item, "dict") and callable(item.dict):
+        try:
+            return item.dict()
+        except Exception:  # noqa: BLE001
+            pass
+    # 简单对象（测试替身 / 非 SDK 实现）：至少保留 id 与常见字段
+    if hasattr(item, "id"):
+        return {
+            "id": getattr(item, "id"),
+            "created": getattr(item, "created", None),
+            "owned_by": getattr(item, "owned_by", None),
+            "context_length": getattr(item, "context_length", None),
+            "max_output_length": getattr(item, "max_output_length", None),
+        }
+    return item
 
-    使用已有 openai SDK，不引入新依赖；密钥为空时用占位值以兼容本地无鉴权服务。
+
+def model_metadata_from_raw(raw: Any) -> Dict[str, Any]:
+    """把 /models 返回的模型对象归一化为可展示的参数字典。
+
+    兼容 OpenAI 标准字段与常见聚合平台扩展字段；只保留能被 UI 直接展示的
+    标量/短列表，避免把整个远端对象塞进配置。
     """
+    raw = _model_obj_to_dict(raw)
+    if not isinstance(raw, dict):
+        return {}
+    meta: Dict[str, Any] = {}
+    for key in (
+        "created", "owned_by", "context_length", "max_output_length",
+        "max_context_length", "max_tokens", "input_modalities", "output_modalities",
+        "businesses", "object",
+    ):
+        if key in raw and raw[key] not in (None, "", [], {}):
+            meta[key] = raw[key]
+    return meta
+
+
+def _raw_model_objects(raw: Any) -> Dict[str, Any]:
+    """从 /models 响应里提取 {模型 ID: 原始对象}，保留参数用于联动"""
+    result: Dict[str, Any] = {}
+    items = raw
+    if isinstance(raw, dict):
+        for key in ("data", "models", "items", "results"):
+            if key in raw:
+                items = raw[key]
+                break
+    if isinstance(items, (list, tuple)):
+        for item in items:
+            item = _model_obj_to_dict(item)
+            mid = ""
+            if isinstance(item, dict):
+                mid = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+            elif isinstance(item, str):
+                mid = item.strip()
+            if mid:
+                result.setdefault(mid, item)
+    return result
+
+
+async def discover_remote_model_catalog(base_url: str, api_key: str = "",
+                                        timeout: float = 10.0) -> Dict[str, Dict[str, Any]]:
+    """嗅探 OpenAI 兼容端点的模型目录，返回 {模型 ID: 参数字典}。"""
     url = normalize_api_base_url(base_url)
     try:
         timeout_s = max(1.0, min(float(timeout or 10.0), 30.0))
@@ -88,12 +151,21 @@ async def discover_remote_models(base_url: str, api_key: str = "",
         raw = getattr(page, "data", None)
         if raw is None:
             raw = [item async for item in page]  # type: ignore[union-attr]
-        ids = extract_model_ids(raw)
-        if not ids:
+        catalog = {
+            mid: model_metadata_from_raw(item)
+            for mid, item in _raw_model_objects(raw).items()
+        }
+        if not catalog:
             raise RuntimeError("端点返回了空的模型目录")
-        return ids
+        return catalog
     finally:
         await client.close()
+
+
+async def discover_remote_models(base_url: str, api_key: str = "",
+                                 timeout: float = 10.0) -> List[str]:
+    """嗅探模型目录，仅返回 ID 列表（兼容旧调用方）"""
+    return list((await discover_remote_model_catalog(base_url, api_key, timeout)).keys())
 
 
 @dataclass
@@ -121,6 +193,8 @@ class ModelSpec:
     # 相对成本提示（仅记录，计费模块未接入）
     cost_hint: str = ""
     enabled: bool = True
+    # /models 端点返回的参数（context_length、modalities 等），原样保留供 UI 展示
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def asset_id(self) -> str:
@@ -153,6 +227,9 @@ class ModelHub:
                  legacy_base_url: str = "", legacy_api_key: str = "",
                  legacy_model: str = ""):
         cfg = config or {}
+        self._fallback_api_key = str(cfg.get("llm_api_key") or legacy_api_key or "")
+        # 密钥回退用的 client 缓存：流式响应是惰性消费的，不能在返回前关闭
+        self._fallback_clients: Dict[str, Any] = {}
         self._providers: Dict[str, ModelProvider] = {}
         self._models: Dict[str, ModelSpec] = {}
         self._clients: Dict[str, Any] = {}
@@ -203,6 +280,9 @@ class ModelHub:
         for p in self._providers.values():
             if not p.base_url:
                 continue
+            # provider 未单独配置密钥时，沿用顶层 llm_api_key（连接参数单一来源）
+            if not p.api_key and self._fallback_api_key:
+                p.api_key = self._fallback_api_key
             try:
                 self._clients[p.id] = AsyncOpenAI(base_url=p.base_url, api_key=p.api_key)
                 logger.info("[OK] 模型端点已注册: %s (%s)", p.id, p.base_url)
@@ -238,6 +318,7 @@ class ModelHub:
                     capability=str(item.get("capability") or ""),
                     cost_hint=str(item.get("cost_hint") or ""),
                     enabled=bool(item.get("enabled", True)),
+                    metadata=dict(item.get("metadata") or {}),
                 )
             except (TypeError, ValueError) as e:
                 logger.warning("跳过非法模型配置 %r: %s", item, e)
@@ -253,10 +334,21 @@ class ModelHub:
     def is_available(self) -> bool:
         return bool(self._clients)
 
+    async def _fallback_client(self, provider: ModelProvider):
+        """获取/创建用顶层密钥的回退 client（复用，避免流式响应被提前关闭）"""
+        cached = self._fallback_clients.get(provider.id)
+        if cached is not None:
+            return cached
+        from openai import AsyncOpenAI
+        client = AsyncOpenAI(base_url=provider.base_url, api_key=self._fallback_api_key)
+        self._fallback_clients[provider.id] = client
+        return client
+
     async def close(self) -> None:
         """关闭 provider 客户端（配置热更新时释放旧连接）"""
-        clients = list(self._clients.values())
+        clients = list(self._clients.values()) + list(self._fallback_clients.values())
         self._clients.clear()
+        self._fallback_clients.clear()
         self._decision_client = None
         for client in clients:
             close = getattr(client, "close", None)
@@ -293,7 +385,8 @@ class ModelHub:
         - 已显式配置的模型规格不被覆盖，避免改掉用户指定的 owner/capability。
         """
         report: Dict[str, Any] = {
-            "enabled": self._auto_discover, "providers": [], "added": 0, "errors": [],
+            "enabled": self._auto_discover, "providers": [], "added": 0,
+            "metadata_updated": 0, "errors": [],
         }
         if not self._auto_discover and not force:
             return report
@@ -308,21 +401,48 @@ class ModelHub:
             if only_empty and provider.models and not force:
                 continue
             try:
-                ids = await discover_remote_models(
+                catalog = await discover_remote_model_catalog(
                     provider.base_url, provider.api_key, timeout=10.0)
             except Exception as e:  # noqa: BLE001 - 嗅探失败不应阻断服务
-                msg = f"{provider.id}: {e}"
-                report["errors"].append(msg)
-                logger.warning("模型目录嗅探失败 %s: %s", provider.id, e)
-                continue
+                # provider 密钥失效时，尝试顶层 llm_api_key（不改写用户配置）
+                fallback = self._fallback_api_key
+                if not fallback or fallback == provider.api_key:
+                    msg = f"{provider.id}: {e}"
+                    report["errors"].append(msg)
+                    logger.warning("模型目录嗅探失败 %s: %s", provider.id, e)
+                    continue
+                try:
+                    # 复用已缓存的回退 client：其 transport 已就绪，避免再次 401 往返
+                    retry = await self._fallback_client(provider)
+                    page = await retry.models.list()
+                    raw = getattr(page, "data", None)
+                    if raw is None:
+                        raw = [item async for item in page]  # type: ignore[union-attr]
+                    catalog = {
+                        mid: model_metadata_from_raw(item)
+                        for mid, item in _raw_model_objects(raw).items()
+                    }
+                    logger.warning("端点 %s 的密钥失效，已用顶层 llm_api_key 嗅探成功", provider.id)
+                except Exception as e2:  # noqa: BLE001
+                    msg = f"{provider.id}: {e}；顶层密钥也失败: {e2}"
+                    report["errors"].append(msg)
+                    logger.warning("模型目录嗅探失败 %s: %s", provider.id, e2)
+                    continue
 
+            ids = list(catalog.keys())
             added = 0
-            for mid in ids:
-                if mid in self._models:
+            for mid, metadata in catalog.items():
+                existing = self._models.get(mid)
+                if existing is not None:
+                    # 不覆盖用户显式指定的 owner/capability，只补齐/更新远端参数
+                    if metadata and existing.metadata != metadata:
+                        existing.metadata = dict(metadata)
+                        report["metadata_updated"] += 1
                     continue
                 self._models[mid] = ModelSpec(
                     id=mid, provider_id=provider.id, owner="agent",
                     capability=f"自动嗅探自 {provider.id}",
+                    metadata=dict(metadata),
                 )
                 added += 1
             provider.models = ids
@@ -410,8 +530,29 @@ class ModelHub:
         return fallback
 
     async def resolve(self, messages: List[Dict[str, Any]],
-                      last_user_text: str = "") -> ModelSpec:
-        """解析本次调用应使用的模型（auto 模式触发决策）"""
+                      last_user_text: str = "",
+                      model_override: str = "") -> ModelSpec:
+        """解析本次调用应使用的模型。
+
+        ``model_override`` 来自单次请求（如对话台的模型选择器）：
+        - 空：使用配置默认（``auto`` 仍走自主决策）；
+        - ``auto``：本次强制自主决策；
+        - 具体模型 ID：必须已注册、启用且端点可用，否则明确报错。
+        网关授权仍由调用方（内核）裁决，这里只做路由解析。
+        """
+        override = (model_override or "").strip()
+        if override:
+            if override.lower() == "auto":
+                return await self.choose_model(messages, last_user_text)
+            spec = self._models.get(override)
+            if spec is None:
+                raise ValueError(f"模型 {override} 未注册")
+            if not spec.enabled:
+                raise ValueError(f"模型 {override} 已禁用")
+            if spec.provider_id not in self._clients:
+                raise ValueError(f"模型 {override} 的端点不可用")
+            return spec
+
         if self._auto_mode:
             return await self.choose_model(messages, last_user_text)
         explicit = self._models.get(self.default_model)
@@ -423,9 +564,41 @@ class ModelHub:
 
     # ---------------- 调用 ----------------
 
+    def clamp_max_tokens(self, model: ModelSpec, max_tokens: Any) -> Optional[int]:
+        """按 /models 返回的参数裁剪 max_tokens，避免 400 MaxTokens invalid"""
+        try:
+            value = int(max_tokens)
+        except (TypeError, ValueError):
+            return None
+        if value <= 0:
+            return None
+        limit = (model.metadata or {}).get("max_output_length") or (model.metadata or {}).get("max_tokens")
+        try:
+            limit = int(limit) if limit else 0
+        except (TypeError, ValueError):
+            limit = 0
+        return min(value, limit) if limit > 0 else value
+
     async def chat_completions_create(self, model: ModelSpec, **kwargs):
-        """向指定模型的 provider 发起调用"""
+        """向指定模型的 provider 发起调用；provider 密钥失效时回退顶层密钥"""
+        if "max_tokens" in kwargs:
+            clamped = self.clamp_max_tokens(model, kwargs["max_tokens"])
+            if clamped is not None:
+                kwargs["max_tokens"] = clamped
+
         client = self._clients.get(model.provider_id)
         if client is None:
             raise RuntimeError(f"模型端点不可用: {model.provider_id}")
-        return await client.chat.completions.create(model=model.id, **kwargs)
+        try:
+            return await client.chat.completions.create(model=model.id, **kwargs)
+        except Exception as e:
+            fallback = self._fallback_api_key
+            provider = self._providers.get(model.provider_id)
+            if not fallback or not provider or fallback == provider.api_key:
+                raise
+            # 503/401 等鉴权类错误才回退，避免重复业务逻辑错误
+            if getattr(e, "status_code", 0) not in (401, 403, 429):
+                raise
+            logger.warning("模型 %s 调用鉴权失败，尝试顶层密钥", model.id)
+            retry = await self._fallback_client(provider)
+            return await retry.chat.completions.create(model=model.id, **kwargs)

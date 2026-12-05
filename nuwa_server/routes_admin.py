@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from . import service
 from .storage import estimate_tokens
-from nuwa_core.model_hub import discover_remote_models
+from nuwa_core.model_hub import discover_remote_model_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -319,8 +319,9 @@ class RefreshModelsRequest(BaseModel):
 async def discover_models(req: DiscoverModelsRequest) -> Dict[str, Any]:
     """嗅探任意 OpenAI 兼容端点的模型目录（不写配置，仅返回列表供编辑器填充）"""
     try:
-        ids = await discover_remote_models(req.base_url, req.api_key, req.timeout)
-        return {"ok": True, "models": ids, "count": len(ids)}
+        catalog = await discover_remote_model_catalog(req.base_url, req.api_key, req.timeout)
+        return {"ok": True, "models": list(catalog.keys()), "catalog": catalog,
+                "count": len(catalog)}
     except Exception as e:  # noqa: BLE001 - 嗅探失败作为响应返回，不阻断面板
         logger.warning("嗅探模型目录失败: %s", e)
         return {"ok": False, "models": [], "count": 0, "error": str(e)}

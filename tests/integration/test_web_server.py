@@ -148,19 +148,23 @@ class TestSmoke:
         async def fake_discover(base_url, api_key="", timeout=10.0):
             assert base_url == "http://p1/v1"
             assert api_key == "k1"
-            return ["m1", "m2"]
+            return {"m1": {"context_length": 4096}, "m2": {}}
 
-        monkeypatch.setattr("nuwa_server.routes_admin.discover_remote_models", fake_discover)
+        monkeypatch.setattr("nuwa_server.routes_admin.discover_remote_model_catalog", fake_discover)
         r = client.post("/api/models/discover", json={
             "base_url": "http://p1/v1", "api_key": "k1"})
         assert r.status_code == 200
-        assert r.json() == {"ok": True, "models": ["m1", "m2"], "count": 2}
+        body = r.json()
+        assert body["ok"] is True
+        assert body["models"] == ["m1", "m2"]
+        assert body["count"] == 2
+        assert body["catalog"]["m1"]["context_length"] == 4096
 
     def test_models_discover_endpoint_returns_error(self, client, monkeypatch):
         async def fake_discover(base_url, api_key="", timeout=10.0):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr("nuwa_server.routes_admin.discover_remote_models", fake_discover)
+        monkeypatch.setattr("nuwa_server.routes_admin.discover_remote_model_catalog", fake_discover)
         body = client.post("/api/models/discover", json={"base_url": "http://p1/v1"}).json()
         assert body["ok"] is False
         assert body["models"] == []
@@ -353,6 +357,51 @@ class TestChatSSE:
         detail = client.get(f"/api/sessions/{meta['session_id']}").json()
         roles = [m["role"] for m in detail["messages"]]
         assert roles == ["user", "assistant"]
+
+    def test_sse_passes_selected_model_to_kernel(self, client, monkeypatch):
+        """对话台选择的模型应贯穿流式与非流式链路"""
+        import json
+        from types import SimpleNamespace
+        seen = []
+
+        class FakeKernel:
+            model_name = "mock-model"
+            _llm_available = True
+            model_hub = SimpleNamespace(
+                get_model=lambda mid: SimpleNamespace(
+                    id=mid, enabled=True, provider_id="p1", asset_id=f"model.{mid}"),
+                list_providers=lambda: [{"id": "p1", "available": True}],
+            )
+
+            async def process_input_stream(self, msg, websocket, system_instruction=None,
+                                           model_override=""):
+                seen.append(("stream", model_override))
+                for chunk in ("回答", "完成"):
+                    await websocket.send_text(json.dumps({"type": "delta", "content": chunk}))
+                await websocket.send_text(json.dumps({"type": "stream_end"}))
+
+            async def process_input(self, msg, system_instruction=None, model_override=""):
+                seen.append(("fallback", model_override))
+                return {"reply": "fallback"}
+
+        monkeypatch.setattr(service, "get_kernel", lambda: FakeKernel())
+        r = client.post("/api/chat", json={"message": "你好", "model": "chosen-model"})
+        assert r.status_code == 200
+        assert ("stream", "chosen-model") in seen
+        assert "event: done" in r.text
+
+    def test_sse_rejects_unknown_model(self, client, monkeypatch):
+        """未注册模型在选择阶段就被拒绝，不进入对话"""
+        class FakeKernel:
+            model_name = "mock-model"
+
+            async def process_input_stream(self, *args, **kwargs):
+                raise AssertionError("不应进入对话")
+
+        monkeypatch.setattr(service, "get_kernel", lambda: FakeKernel())
+        r = client.post("/api/chat", json={"message": "你好", "model": "not-registered"})
+        assert r.status_code == 400
+        assert "未启用多模型注册" in r.json()["detail"]
 
     def test_sse_skill_loop(self, client, monkeypatch, tmp_path):
         """模型回复带 <skill> 标记时加载正文并重试一轮"""

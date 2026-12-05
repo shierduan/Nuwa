@@ -24,10 +24,11 @@ export const api = {
 
   /** SSE 流式对话 */
   chatStream(
-    { sessionId, message, systemInstruction, signal, onEvent }: {
+    { sessionId, message, systemInstruction, model, signal, onEvent }: {
       sessionId: string | null;
       message: string;
       systemInstruction?: string | null;
+      model?: string | null;
       signal?: AbortSignal;
       onEvent: (type: string, data: any) => void;
     },
@@ -35,7 +36,11 @@ export const api = {
     return fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN() },
-      body: JSON.stringify({ session_id: sessionId, message, system_instruction: systemInstruction ?? null }),
+      body: JSON.stringify({
+        session_id: sessionId, message,
+        system_instruction: systemInstruction ?? null,
+        model: model || null,
+      }),
       signal,
     }).then(async (res) => {
       if (!res.ok || !res.body) throw new Error(`SSE 连接失败 (${res.status})`);

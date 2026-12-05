@@ -16,6 +16,7 @@ REST API + SSE 流式聊天 + 静态 WebUI。
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -74,9 +75,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         refresher = getattr(kernel, "refresh_model_catalog", None)
         if callable(refresher):
             async def _auto_discover_models() -> None:
-                report = await refresher()
+                # force=True：即使模型 ID 已在配置里，也补齐 /models 的参数元数据
+                report = await refresher(force=True)
                 if report.get("added"):
                     logger.info("启动时自动嗅探新增 %d 个模型", report["added"])
+                if report.get("metadata_updated"):
+                    logger.info("启动时补齐 %d 个模型的参数元数据", report["metadata_updated"])
 
             def _log_discovery_done(task: asyncio.Task) -> None:
                 try:
@@ -143,6 +147,42 @@ class ChatRequest(BaseModel):
     session_id: Optional[str] = None
     message: str
     system_instruction: Optional[str] = None
+    # 单次对话选择的模型：auto / 已注册模型 ID；空字符串=沿用配置默认
+    model: Optional[str] = None
+
+
+def _model_kwargs(kernel, model: str) -> Dict[str, Any]:
+    """兼容测试替身/旧内核：仅在签名支持时传递 model_override"""
+    if not model:
+        return {}
+    fn = getattr(kernel, "process_input_stream", None)
+    try:
+        supports = "model_override" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        supports = False
+    return {"model_override": model} if supports else {}
+
+
+def _validate_model_selection(kernel, model: str) -> None:
+    """校验对话台所选模型：已注册、启用、端点可用且通过网关裁决"""
+    model = (model or "").strip()
+    if not model or model.lower() == "auto":
+        return
+    hub = getattr(kernel, "model_hub", None)
+    if hub is None:
+        raise HTTPException(400, "当前为单模型模式，未启用多模型注册")
+    spec = hub.get_model(model)
+    if spec is None:
+        raise HTTPException(400, f"模型 {model} 未注册")
+    if not spec.enabled:
+        raise HTTPException(400, f"模型 {model} 已禁用")
+    if spec.provider_id not in {p["id"] for p in hub.list_providers() if p["available"]}:
+        raise HTTPException(400, f"模型 {model} 的端点不可用")
+    gateway = getattr(kernel, "_gateway", None)
+    if gateway is not None:
+        decision = gateway.check_target(spec.asset_id, operation="execute", trigger_source="user")
+        if not decision.allowed:
+            raise HTTPException(403, f"模型 {model} 不可调用：{decision.reason}")
 
 
 def _sse(event: str, data: Any) -> str:
@@ -160,9 +200,13 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     registry = service.get_skill_registry()
     kernel = service.get_kernel()
 
+    selected_model = (req.model or "").strip()
+    _validate_model_selection(kernel, selected_model)
+
     sid = req.session_id
     if sid is None or await store.get_session(sid) is None:
-        sid = (await store.create_session(model=kernel.model_name))["id"]
+        sid = (await store.create_session(
+            model=selected_model or kernel.model_name))["id"]
 
     user_msg = req.message.strip()
     if not user_msg:
@@ -176,8 +220,11 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     async def full_stream() -> AsyncIterator[str]:
         nonlocal instruction
         try:
-            yield _sse("meta", {"session_id": sid, "model": kernel.model_name})
-            reply = await _stream_turn(kernel, user_msg, instruction, emit=lambda e, d: sent.append(_sse(e, d)))
+            yield _sse("meta", {"session_id": sid, "model": selected_model or kernel.model_name})
+            mkwargs = _model_kwargs(kernel, selected_model)
+            reply = await _stream_turn(kernel, user_msg, instruction,
+                                       emit=lambda e, d: sent.append(_sse(e, d)),
+                                       model_kwargs=mkwargs)
             from nuwa_core.skills.kernel_bridge import skill_loop_turn
             for _ in range(2):
                 needs, merged_instruction, invoked = skill_loop_turn(registry, reply, instruction)
@@ -185,9 +232,14 @@ async def chat(req: ChatRequest) -> StreamingResponse:
                     break
                 sent.append(_sse("skill_loaded", {"skill": invoked}))
                 instruction = merged_instruction
-                reply = await _stream_turn(kernel, user_msg, instruction, emit=lambda e, d: sent.append(_sse(e, d)))
+                reply = await _stream_turn(kernel, user_msg, instruction,
+                                           emit=lambda e, d: sent.append(_sse(e, d)),
+                                           model_kwargs=mkwargs)
             await store.add_message(sid, "assistant", reply, tokens=estimate_tokens(reply))
-            sent.append(_sse("done", {"reply": reply, "session_id": sid}))
+            sent.append(_sse("done", {
+                "reply": reply, "session_id": sid,
+                "model": getattr(kernel, "_last_model_id", "") or selected_model,
+            }))
         except Exception as e:
             logger.exception("对话流异常")
             sent.append(_sse("error", {"message": str(e)}))
@@ -197,25 +249,28 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     return StreamingResponse(full_stream(), media_type="text/event-stream")
 
 
-async def _stream_turn(kernel, user_msg: str, instruction: Optional[str], emit) -> str:
+async def _stream_turn(kernel, user_msg: str, instruction: Optional[str], emit,
+                       model_kwargs: Optional[Dict[str, Any]] = None) -> str:
     """执行一轮内核对话：优先流式（增量 emit），失败回退非流式；返回完整回复"""
+    model_kwargs = model_kwargs or {}
     chunks: list = []
     try:
-        async for delta in _kernel_stream(kernel, user_msg, instruction):
+        async for delta in _kernel_stream(kernel, user_msg, instruction, model_kwargs=model_kwargs):
             chunks.append(delta)
             emit("delta", {"text": delta})
     except Exception as e:
         logger.warning("流式对话失败，回退非流式: %s", e)
     reply = "".join(chunks).strip()
     if not reply:
-        result = await kernel.process_input(user_msg, system_instruction=instruction)
+        result = await kernel.process_input(user_msg, system_instruction=instruction, **model_kwargs)
         reply = result.get("reply", "")
         if reply:
             emit("delta", {"text": reply})
     return reply
 
 
-async def _kernel_stream(kernel, user_msg: str, instruction: Optional[str]):
+async def _kernel_stream(kernel, user_msg: str, instruction: Optional[str],
+                         model_kwargs: Optional[Dict[str, Any]] = None):
     """内核流式输出的归一化适配（process_input_stream 面向 WebSocket，此处转增量文本）"""
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -232,7 +287,8 @@ async def _kernel_stream(kernel, user_msg: str, instruction: Optional[str]):
         async def send(self, payload: str) -> None:
             await self.send_text(payload)
 
-    task = asyncio.create_task(kernel.process_input_stream(user_msg, _Sink(), instruction))
+    task = asyncio.create_task(kernel.process_input_stream(
+        user_msg, _Sink(), instruction, **(model_kwargs or {})))
     while True:
         try:
             item = await asyncio.wait_for(queue.get(), timeout=60)
