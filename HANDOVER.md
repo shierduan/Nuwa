@@ -1,8 +1,8 @@
 # 交接文档（Handover）
 
 > 编写时间：2026-12-05
-> 对应提交：`f0db399` → `a429275`（主体）+ 文档同步提交
-> 工作区状态：干净，无未提交改动
+> 对应提交：`f0db399` → `1344b81`（最新，含控制台改造与 Docker 联调准备）
+> 工作区状态：干净，无未提交改动；本地 WebUI 已实跑（http://127.0.0.1:9119）
 
 本文档面向接手本项目的开发者，说明**当前状态、本轮改了什么、什么还没验证、下一步怎么做**。
 
@@ -160,20 +160,25 @@ pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/t
 
 ## 五、尚未验证的事项（重要）
 
-本轮已完成全量回归（158 passed / 12 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
+已完成全量回归（184 passed / 5 skipped；本轮追加 3 个环境变量覆盖单测，本地单元+集成 168 passed / 1 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
 
-### 5.1 批次 2 的 Docker 实测（完全未验证）
+### 5.1 Docker 实测（本机无 docker，服务器待联调）
+
+本地已实跑 `python run_server.py --no-browser`（WebUI 9119 + 指标 8080 均 200，8 项冒烟检查全过），**容器内构建仍未实跑**。上服务器步骤：
 
 ```bash
+export NUWA_LLM_API_KEY="<密钥>"   # 由 NUWA_LLM_* 环境变量覆盖 config.yaml，不落盘
 docker compose up -d --build
-# 期望：http://localhost:9119 可访问 WebUI，/api/status 返回 200
-docker compose logs -f nuwa-core
+python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 ```
 
-风险点：
-- 多阶段构建的前端产物路径（`COPY --from=frontend /nuwa_server/static/dist/`）未实跑验证；
-- vite 的 `outDir` 是 `../nuwa_server/static/dist`，在 `/build` 下构建时产物落在 `/nuwa_server/static/dist`，这点已核对源码但未实跑；
-- `.dockerignore` 排除了 `tests/`、`docs/`、`examples/`，需确认没有误排必需文件。
+本轮已修的风险点：
+- `.dockerignore` 原来排除 `package-lock.json`（`npm ci` 必失败降级为 `npm install`）、未排除 `frontend/node_modules`（111MB Windows 原生模块进构建上下文）——已修。
+- `run_server.py` 已启动 8080/8081 指标服务，`NUWA_METRICS_HOST=0.0.0.0` 使容器外可访问（此前硬编码 localhost）。
+- LLM 密钥可通过 `NUWA_LLM_API_KEY` / `NUWA_LLM_BASE_URL` / `NUWA_LLM_MODEL_NAME` 注入，3 个单测覆盖（含"不写回 yaml"）。
+- 上服务器前需设置 `server.auth_token`，否则 API 无鉴权暴露。
+
+仍需服务器验证：多阶段构建的前端产物路径（`COPY --from=frontend /nuwa_server/static/dist/`）、`zvec>=0.8.0` 在目标镜像 Python 3.11 的安装、`--profile ws` 的 WebSocket 服务。
 
 ### 5.2 运维问题（本轮已修两项）
 
@@ -225,7 +230,7 @@ docker compose logs -f nuwa-core
 
 | 事项 | 状态 |
 | --- | --- |
-| 前端资产 / 意图 / 审计面板 | 已完成，侧栏 11 个入口；意图面板含 L3 审批按钮与已发送主动消息 |
+| 前端资产 / 意图 / 审计面板 | 已完成；侧栏已收敛为统一「控制台」入口 + 分组设置面板（总览/智能/安全治理/系统），意图面板含 L3 审批按钮与已发送主动消息 |
 | 批次 6 技能大一统 | 已完成：`SkillRegistry` 唯一事实来源，`SkillManager` 薄适配，WebUI 与内核共用实例 |
 | 批次 7 路线 B 闭环 | 已完成最小闭环：心跳提案 → L3 审批队列 → WebUI/CLI 裁决 → `on_message_callback` → 本地收件箱/真实渠道 → 审计 |
 | L3 人工确认 | 已完成：`nuwa_core/approval.py`；未批准绝不执行；拒绝/批准都写审计 |
@@ -235,7 +240,7 @@ docker compose logs -f nuwa-core
 
 | 事项 | 说明 |
 | --- | --- |
-| Docker 实测 | 见 5.1；当前机器无 `docker` 命令，无法实跑，只做静态核对 |
+| Docker 实测 | 见 5.1；本机无 `docker` 命令无法实跑，已备好 `scripts/docker_smoke.py`，待服务器上一键联调 |
 | 渠道真实连通 | 飞书/钉钉/企微代码存在但未验证；WebUI 默认只写本地收件箱 |
 | MCP 第三方客户端 | 已做真实进程联调，但未与 Claude Desktop 等官方客户端对接（协议自实现） |
 | 记忆评测深化 | 扩大基准集（>50 组）、引入 MRR/nDCG、图增强权重调参、真实 embedding 重跑 |
