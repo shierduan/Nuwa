@@ -121,10 +121,10 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 python -m pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 214 passed, 5 skipped in 69.52s
+# 215 passed, 5 skipped in 68.34s
 ```
 
-分层：本轮新增指标入口 2 个、配置热重载 4 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个、模型目录嗅探核心 5 个、嗅探 API 3 个、模型配置热更新 3 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
+分层：本轮新增指标入口 2 个、配置热重载 5 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个、模型目录嗅探核心 5 个、嗅探 API 3 个、模型配置热更新 3 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
 
 前端 `npm run build`（含 `tsc --noEmit`）通过，产物已写入 `nuwa_server/static/dist/`；Docker 多阶段构建本机无 docker 命令，待服务器实测。模型目录嗅探已用本地模拟 OpenAI 端点做端到端联调，`/api/models/discover` 正确返回嗅探到的 2 个模型。
 

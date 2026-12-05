@@ -911,7 +911,7 @@ class NuwaKernelAsync:
         if getattr(self, "_pending_model_refresh", False):
             self._pending_model_refresh = False
             try:
-                report["discovered"] = await self.refresh_model_catalog(only_empty=True)
+                report["discovered"] = await self.refresh_model_catalog(force=False)
             except Exception as e:  # noqa: BLE001 - 嗅探失败不阻断配置保存
                 logger.warning("热更新后模型目录嗅探失败: %s", e)
         return report

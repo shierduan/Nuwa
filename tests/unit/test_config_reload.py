@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import types
 
 from nuwa_core.nuwa_kernel_async import NuwaKernelAsync
@@ -73,6 +74,30 @@ def test_runtime_config_flags_restart_keys():
     assert result["applied"] == []
     # 需重启的键不触碰运行时状态
     assert stub._heartbeat_enabled is True
+
+
+def test_flush_runtime_config_refreshes_empty_catalogs():
+    """热更新收尾必须用内核真实支持的 force 参数触发空目录嗅探"""
+    calls = []
+
+    async def fake_close():
+        calls.append("closed")
+
+    async def fake_refresh(**kwargs):
+        calls.append(kwargs)
+        return {"added": 0, "providers": []}
+
+    stub = types.SimpleNamespace(
+        _stale_llm_clients=[types.SimpleNamespace(close=fake_close)],
+        _pending_model_refresh=True,
+        refresh_model_catalog=fake_refresh,
+    )
+    report = asyncio.run(NuwaKernelAsync.flush_runtime_config(stub))
+    assert calls == ["closed", {"force": False}]
+    assert stub._stale_llm_clients == []
+    assert stub._pending_model_refresh is False
+    assert report["closed"] == 1
+    assert report["discovered"] == {"added": 0, "providers": []}
 
 
 def test_runtime_config_ignores_invalid_values():
