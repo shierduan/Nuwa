@@ -17,8 +17,83 @@ import logging
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_api_base_url(base_url: str) -> str:
+    """校验并规范化 OpenAI 兼容 API 地址（不附加 /models，交给 SDK 处理）"""
+    url = (base_url or "").strip().rstrip("/")
+    if not url:
+        raise ValueError("API 地址不能为空")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("API 地址必须是 http/https URL")
+    return url
+
+
+def extract_model_ids(payload: Any) -> List[str]:
+    """从 OpenAI /models 响应里提取模型 ID，兼容常见变体并去重保序"""
+    found: List[str] = []
+
+    def add(value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            mid = value.strip()
+            if mid not in found:
+                found.append(mid)
+
+    if isinstance(payload, dict):
+        for key in ("data", "models", "items", "results"):
+            if key in payload:
+                nested = extract_model_ids(payload[key])
+                for mid in nested:
+                    add(mid)
+                if nested:
+                    return found
+        add(payload.get("id"))
+        add(payload.get("name"))
+        add(payload.get("model"))
+        return found
+    if isinstance(payload, (list, tuple, set)):
+        for item in payload:
+            if isinstance(item, dict):
+                add(item.get("id") or item.get("name") or item.get("model"))
+            elif isinstance(item, str):
+                add(item)
+            else:
+                add(getattr(item, "id", None) or getattr(item, "name", None))
+    return found
+
+
+async def discover_remote_models(base_url: str, api_key: str = "",
+                                 timeout: float = 10.0) -> List[str]:
+    """嗅探 OpenAI 兼容端点的模型目录（GET {base_url}/models）。
+
+    使用已有 openai SDK，不引入新依赖；密钥为空时用占位值以兼容本地无鉴权服务。
+    """
+    url = normalize_api_base_url(base_url)
+    try:
+        timeout_s = max(1.0, min(float(timeout or 10.0), 30.0))
+    except (TypeError, ValueError):
+        timeout_s = 10.0
+    try:
+        from openai import AsyncOpenAI
+    except ImportError as e:  # pragma: no cover - 依赖声明中已包含
+        raise RuntimeError("OpenAI SDK 不可用，无法嗅探模型目录") from e
+
+    client = AsyncOpenAI(base_url=url, api_key=api_key or "EMPTY", timeout=timeout_s)
+    try:
+        page = await client.models.list()
+        raw = getattr(page, "data", None)
+        if raw is None:
+            raw = [item async for item in page]  # type: ignore[union-attr]
+        ids = extract_model_ids(raw)
+        if not ids:
+            raise RuntimeError("端点返回了空的模型目录")
+        return ids
+    finally:
+        await client.close()
 
 
 @dataclass
@@ -30,6 +105,9 @@ class ModelProvider:
     models: List[str] = field(default_factory=list)
     # 能力描述（给 auto 决策用）：如"擅长长文本、便宜"
     note: str = ""
+    # 是否允许嗅探 /models 自动补全模型目录；结果仅运行时生效，保存配置后才持久
+    auto_discover: bool = True
+    auto_discovered: bool = False
 
 
 @dataclass
@@ -82,6 +160,7 @@ class ModelHub:
         self.default_model = (cfg.get("llm_model_name") or legacy_model or "auto").strip()
         self._auto_mode = self.default_model.lower() == "auto"
         self._decision_model = (cfg.get("model_decision_model") or "").strip()
+        self._auto_discover = bool(cfg.get("model_auto_discover", True))
 
         self._load_providers(cfg, legacy_base_url, legacy_api_key, legacy_model)
         self._load_models(cfg, legacy_model)
@@ -108,6 +187,7 @@ class ModelHub:
                     api_key=str(item.get("api_key") or ""),
                     models=[str(m) for m in (item.get("models") or [])],
                     note=str(item.get("note") or ""),
+                    auto_discover=bool(item.get("auto_discover", True)),
                 )
             except (TypeError, ValueError) as e:
                 logger.warning("跳过非法 provider 配置 %r: %s", item, e)
@@ -176,9 +256,65 @@ class ModelHub:
     def list_providers(self) -> List[Dict[str, Any]]:
         return [
             {"id": p.id, "base_url": p.base_url, "models": list(p.models), "note": p.note,
+             "auto_discover": p.auto_discover, "auto_discovered": p.auto_discovered,
              "available": p.id in self._clients}
             for p in self._providers.values()
         ]
+
+    async def refresh_discovered_models(
+        self,
+        provider_id: Optional[str] = None,
+        only_empty: bool = True,
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """嗅探已配置端点的 /models 目录，并把新模型注册为 agent 资产。
+
+        - ``only_empty=True`` 时只补全未声明模型的端点（适合启动自动嗅探）；
+        - ``force=True`` 时刷新全部端点（适合管理面板手动触发）；
+        - 已显式配置的模型规格不被覆盖，避免改掉用户指定的 owner/capability。
+        """
+        report: Dict[str, Any] = {
+            "enabled": self._auto_discover, "providers": [], "added": 0, "errors": [],
+        }
+        if not self._auto_discover and not force:
+            return report
+
+        for provider in list(self._providers.values()):
+            if provider_id and provider.id != provider_id:
+                continue
+            if not provider.base_url:
+                continue
+            if not provider.auto_discover and not force:
+                continue
+            if only_empty and provider.models and not force:
+                continue
+            try:
+                ids = await discover_remote_models(
+                    provider.base_url, provider.api_key, timeout=10.0)
+            except Exception as e:  # noqa: BLE001 - 嗅探失败不应阻断服务
+                msg = f"{provider.id}: {e}"
+                report["errors"].append(msg)
+                logger.warning("模型目录嗅探失败 %s: %s", provider.id, e)
+                continue
+
+            added = 0
+            for mid in ids:
+                if mid in self._models:
+                    continue
+                self._models[mid] = ModelSpec(
+                    id=mid, provider_id=provider.id, owner="agent",
+                    capability=f"自动嗅探自 {provider.id}",
+                )
+                added += 1
+            provider.models = ids
+            provider.auto_discovered = True
+            report["providers"].append({
+                "id": provider.id, "count": len(ids), "added": added,
+            })
+            report["added"] += added
+            logger.info("模型目录嗅探完成: %s -> %d 个模型（新增 %d）",
+                        provider.id, len(ids), added)
+        return report
 
     @property
     def auto_mode(self) -> bool:

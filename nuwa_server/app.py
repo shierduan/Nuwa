@@ -68,6 +68,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         get_cron_store().start()
     except Exception:
         logger.exception("定时任务调度启动失败")
+    # 启动后异步嗅探模型目录：只补 models 为空的 provider，不阻塞 Web 就绪。
+    discovery_task: Optional[asyncio.Task] = None
+    try:
+        refresher = getattr(kernel, "refresh_model_catalog", None)
+        if callable(refresher):
+            async def _auto_discover_models() -> None:
+                report = await refresher()
+                if report.get("added"):
+                    logger.info("启动时自动嗅探新增 %d 个模型", report["added"])
+
+            def _log_discovery_done(task: asyncio.Task) -> None:
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.exception("启动时模型目录嗅探失败")
+
+            discovery_task = asyncio.create_task(_auto_discover_models())
+            discovery_task.add_done_callback(_log_discovery_done)
+    except Exception:
+        logger.exception("模型目录自动嗅探启动失败")
     yield
     # 关停：停止心跳（会保存状态）与定时任务
     try:
@@ -81,6 +103,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         get_cron_store().stop()
     except Exception:
         pass
+    if discovery_task is not None and not discovery_task.done():
+        discovery_task.cancel()
     try:
         await service.get_session_store().close()
     except Exception:

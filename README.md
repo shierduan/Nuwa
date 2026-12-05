@@ -78,7 +78,7 @@ python nuwactl.py --help     # 项目管理 CLI
 三层，职责边界如下：
 
 - `nuwa_core/`：内核、状态、记忆、情绪、技能与指标，不依赖 Web 框架
-- `nuwa_core/model_hub.py`：多 API 聚合与模型注册；`llm_model_name: auto` 时由 LLM 自主选模型
+- `nuwa_core/model_hub.py`：多 API 聚合、模型目录嗅探与模型注册；`llm_model_name: auto` 时由 LLM 自主选模型
 - `nuwa_core/intent.py`：意图生成（状态 → 提案 → 网关裁决，不执行）
 - `nuwa_core/approval.py`：L3 动作人工审批队列（WebUI 与 CLI 共用）
 - `nuwa_core/proactive_inbox.py`：WebUI 模式下主动消息的本地收件箱
@@ -171,6 +171,8 @@ graph_data = cortex.export_graph(limit=300)
 | GET | `/api/search` | 消息全文搜索 |
 | GET | `/api/status` | 内核状态、运行时长（`uptime_seconds` / `uptime_hint`）、心跳状态、模型路由摘要、技能摘要、最近会话 |
 | GET | `/api/models` | 已注册模型、API provider、auto 模式与最近使用的模型 |
+| POST | `/api/models/discover` | 嗅探任意 OpenAI 兼容端点的 `/models` 目录（不写配置，供编辑器填充） |
+| POST | `/api/models/refresh` | 刷新已配置 provider 的模型目录，运行时同步注册为资产 |
 | GET | `/api/skills` | 技能目录（含来源与冲突） |
 | GET | `/api/skills/{name}` | 单条技能详情（按需加载正文） |
 | PUT | `/api/skills/{name}/toggle` | 技能启停 |
@@ -236,7 +238,7 @@ hits = client.recall("周末爱好", top_k=3)
 | 段落 | 关键字段 |
 | --- | --- |
 | LLM | `llm_base_url`、`llm_api_key`、`llm_model_name`、`llm_temperature`、`llm_max_tokens` |
-| 多模型聚合 | `model_providers`（多 OpenAI 兼容端点）、`models`（模型归属 / 能力描述）、`model_decision_model`（auto 决策模型）；`llm_model_name: auto` 启用自主选择，当前默认注释示例、走单模型 |
+| 多模型聚合 | `model_providers`（多 OpenAI 兼容端点，支持 `/models` 自动嗅探）、`model_auto_discover`/`auto_discover`（自动嗅探开关）、`models`（模型归属 / 能力描述）、`model_decision_model`（auto 决策模型）；`llm_model_name: auto` 启用自主选择，当前默认注释示例、走单模型 |
 | 生物节律 | `energy_recovery_rate`、`energy_consumption_base`、`energy_consumption_system`、`energy_critical_threshold` |
 | 记忆 | `memory_ttl_days`、`memory_max_retrieval`、`memory_emotion_weight` |
 | 缓存 | `cache_enabled`、`cache_ttl`、`cache_vector_maxsize`、`cache_response_maxsize`、`cache_memory_maxsize`、`cache_state_maxsize` |

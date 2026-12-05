@@ -21,6 +21,8 @@ llm_max_tokens: 4096
 # 每个 provider 是一个 OpenAI 兼容端点；models 里的 owner=agent 可自主调用，
 # owner=user 需用户明确授权 read/execute 后才能读取和调用。
 # 计费模块暂未接入，但每次调用会记录模型与 token 数到审计日志。
+# 启动时自动嗅探 models 为空的端点（GET {base_url}/models）；设为 false 可关闭。
+# model_auto_discover: true
 # model_providers:
 #   - id: kilo
 #     base_url: "https://api.kilo.ai/api/gateway"
@@ -30,7 +32,8 @@ llm_max_tokens: 4096
 #   - id: local
 #     base_url: "http://host.docker.internal:1234/v1"
 #     api_key: "lm-studio"
-#     models: ["local-model"]
+#     models: ["local-model"]  # 可留空，由 /models 自动嗅探填充
+#     auto_discover: true      # 单个端点可关闭自动嗅探
 #     note: "本地 LM Studio，无网络成本"
 # models:
 #   - id: "nvidia/nemotron-3-ultra-550b-a55b:free"

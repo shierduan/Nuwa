@@ -776,6 +776,17 @@ class NuwaKernelAsync:
                 else ["read", "execute", "consume", "write", "destroy"],
             ))
 
+    async def refresh_model_catalog(self, provider_id: str = "", force: bool = False) -> Dict[str, Any]:
+        """嗅探已配置 API 端点的模型目录，并同步注册为资产（运行时生效）"""
+        if not self.model_hub:
+            return {"enabled": False, "providers": [], "added": 0,
+                    "errors": ["未启用多模型聚合"]}
+        report = await self.model_hub.refresh_discovered_models(
+            provider_id=provider_id or None, only_empty=not force, force=force)
+        if report.get("added"):
+            self._register_model_assets()
+        return report
+
     async def _resolve_model(self, messages: list, trigger_source: str = "user") -> Optional[ModelSpec]:
         """解析本次调用的模型并过网关裁决；返回 None 表示被拦截"""
         if not self.model_hub:

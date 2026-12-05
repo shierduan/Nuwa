@@ -144,6 +144,48 @@ class TestSmoke:
         assert body["last_used"] == "m1"
         assert body["models"][0]["id"] == "m1"
 
+    def test_models_discover_endpoint(self, client, monkeypatch):
+        async def fake_discover(base_url, api_key="", timeout=10.0):
+            assert base_url == "http://p1/v1"
+            assert api_key == "k1"
+            return ["m1", "m2"]
+
+        monkeypatch.setattr("nuwa_server.routes_admin.discover_remote_models", fake_discover)
+        r = client.post("/api/models/discover", json={
+            "base_url": "http://p1/v1", "api_key": "k1"})
+        assert r.status_code == 200
+        assert r.json() == {"ok": True, "models": ["m1", "m2"], "count": 2}
+
+    def test_models_discover_endpoint_returns_error(self, client, monkeypatch):
+        async def fake_discover(base_url, api_key="", timeout=10.0):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("nuwa_server.routes_admin.discover_remote_models", fake_discover)
+        body = client.post("/api/models/discover", json={"base_url": "http://p1/v1"}).json()
+        assert body["ok"] is False
+        assert body["models"] == []
+        assert "boom" in body["error"]
+
+    def test_models_refresh_endpoint(self, client, monkeypatch):
+        from nuwa_server import service as service_mod
+
+        class _Kernel:
+            async def refresh_model_catalog(self, provider_id=None, force=False):
+                assert provider_id is None
+                assert force is True
+                return {
+                    "enabled": True,
+                    "providers": [{"id": "p1", "count": 2, "added": 1}],
+                    "added": 1,
+                    "errors": [],
+                }
+
+        monkeypatch.setattr(service_mod, "get_kernel", lambda: _Kernel())
+        body = client.post("/api/models/refresh", json={"force": True}).json()
+        assert body["ok"] is True
+        assert body["added"] == 1
+        assert body["providers"][0]["id"] == "p1"
+
     def test_status_uptime_semantics(self, client, monkeypatch):
         """uptime_hint 必须是运行时长，而不是最后交互时间戳"""
         import time

@@ -121,12 +121,12 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 python -m pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 203 passed, 5 skipped in 67.78s
+# 211 passed, 5 skipped in 68.04s
 ```
 
-分层：本轮新增指标入口 2 个、配置热重载 3 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
+分层：本轮新增指标入口 2 个、配置热重载 3 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个、模型目录嗅探核心 5 个、嗅探 API 3 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
 
-前端 `npm run build`（含 `tsc --noEmit`）通过，产物已写入 `nuwa_server/static/dist/`；Docker 多阶段构建本机无 docker 命令，待服务器实测。
+前端 `npm run build`（含 `tsc --noEmit`）通过，产物已写入 `nuwa_server/static/dist/`；Docker 多阶段构建本机无 docker 命令，待服务器实测。模型目录嗅探已用本地模拟 OpenAI 端点做端到端联调，`/api/models/discover` 正确返回嗅探到的 2 个模型。
 
 **注意**：`pytest` 直接跑会挂起，必须排除 `tests/run_real_llm_test.py`（需要真实 LLM）。
 
@@ -160,7 +160,7 @@ python -m pytest tests/unit tests/integration tests/test_monitoring_integration.
 
 ## 五、尚未验证的事项（重要）
 
-已完成全量回归（最新 203 passed / 5 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
+已完成全量回归（最新 211 passed / 5 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
 
 ### 5.1 Docker 实测（本机无 docker，服务器待联调）
 
@@ -235,7 +235,7 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 | 批次 7 路线 B 闭环 | 已完成最小闭环：心跳提案 → L3 审批队列 → WebUI/CLI 裁决 → `on_message_callback` → 本地收件箱/真实渠道 → 审计 |
 | L3 人工确认 | 已完成：`nuwa_core/approval.py`；未批准绝不执行；拒绝/批准都写审计 |
 | 批次 8 MCP | 已完成 Server + Client 双向接入；tools 调用共用能力网关 |
-| 多模型聚合 | 已完成 `ModelHub`：多 provider 注册、`llm_model_name: auto` 由 LLM 自主选模型、模型作为 agent/user 资产经网关裁决；控制台新增「模型路由」面板与结构化模型注册编辑器；计费未接入，调用写审计 |
+| 多模型聚合 | 已完成 `ModelHub`：多 provider 注册、`llm_model_name: auto` 由 LLM 自主选模型、模型作为 agent/user 资产经网关裁决；支持 `/models` 目录自动嗅探（启动补全空列表 + 手动嗅探/刷新）；控制台新增「模型路由」面板与结构化模型注册编辑器；计费未接入，调用写审计 |
 
 ### 6.3 仍待办
 

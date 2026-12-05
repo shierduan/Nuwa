@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from . import service
 from .storage import estimate_tokens
+from nuwa_core.model_hub import discover_remote_models
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,47 @@ async def list_models() -> Dict[str, Any]:
     except Exception as e:
         logger.exception("读取模型列表失败")
         return {"configured": False, "models": [], "error": str(e)}
+
+
+class DiscoverModelsRequest(BaseModel):
+    base_url: str
+    api_key: str = ""
+    timeout: float = 10.0
+
+
+class RefreshModelsRequest(BaseModel):
+    provider_id: str = ""
+    force: bool = False
+
+
+@router.post("/models/discover")
+async def discover_models(req: DiscoverModelsRequest) -> Dict[str, Any]:
+    """嗅探任意 OpenAI 兼容端点的模型目录（不写配置，仅返回列表供编辑器填充）"""
+    try:
+        ids = await discover_remote_models(req.base_url, req.api_key, req.timeout)
+        return {"ok": True, "models": ids, "count": len(ids)}
+    except Exception as e:  # noqa: BLE001 - 嗅探失败作为响应返回，不阻断面板
+        logger.warning("嗅探模型目录失败: %s", e)
+        return {"ok": False, "models": [], "count": 0, "error": str(e)}
+
+
+@router.post("/models/refresh")
+async def refresh_models(req: Optional[RefreshModelsRequest] = None) -> Dict[str, Any]:
+    """刷新已配置 provider 的模型目录（运行时生效，资产同步注册）"""
+    try:
+        kernel = service.get_kernel()
+        refresher = getattr(kernel, "refresh_model_catalog", None)
+        if not callable(refresher):
+            return {"ok": False, "providers": [], "added": 0,
+                    "errors": ["当前内核不支持模型目录刷新"]}
+        report = await refresher(
+            provider_id=(req.provider_id if req else "") or None,
+            force=bool(req.force) if req else False,
+        )
+        return {"ok": not report.get("errors"), **report}
+    except Exception as e:  # noqa: BLE001
+        logger.exception("刷新模型目录失败")
+        return {"ok": False, "providers": [], "added": 0, "error": str(e)}
 
 
 # ======================================================================

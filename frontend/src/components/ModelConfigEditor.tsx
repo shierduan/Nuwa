@@ -1,10 +1,15 @@
 /** 多模型注册配置编辑器：可视化增删 provider / 模型，指定 owner（agent/user） */
 import React from "react";
-import { Cpu, Plus, Server, Trash2, Zap } from "lucide-react";
+import { Cpu, Loader2, Plus, RefreshCw, Server, Trash2, Zap } from "lucide-react";
+import { api } from "../api";
 import { Badge, SettingsCard, toast } from "./ui";
 
 interface Provider {
   id: string; base_url: string; api_key: string; models: string[]; note?: string;
+  auto_discover?: boolean; auto_discovered?: boolean;
+}
+interface DiscoverResponse {
+  ok: boolean; models: string[]; count: number; error?: string;
 }
 interface Model {
   id: string; provider_id: string; owner: "agent" | "user";
@@ -38,6 +43,55 @@ export const ModelConfigEditor: React.FC<{
   const updateModel = (i: number, patch: Partial<Model>) =>
     setModels(models.map((m, idx) => idx === i ? { ...m, ...patch } : m));
   const removeModel = (i: number) => setModels(models.filter((_, idx) => idx !== i));
+
+  const [discovering, setDiscovering] = React.useState<Record<number, boolean>>({});
+  const [discoveringAll, setDiscoveringAll] = React.useState(false);
+
+  const sniff = async (p: Provider): Promise<DiscoverResponse> => {
+    if (!p.base_url?.trim()) return { ok: false, models: [], count: 0 };
+    const r = await api.post<DiscoverResponse>("/api/models/discover", {
+      base_url: p.base_url, api_key: p.api_key, provider_id: p.id,
+    });
+    return r;
+  };
+
+  const discoverProvider = async (i: number) => {
+    const p = providers[i];
+    if (!p.base_url?.trim()) { toast("请先填写 API 地址", "err"); return; }
+    setDiscovering((prev) => ({ ...prev, [i]: true }));
+    try {
+      const r = await sniff(p);
+      if (!r.ok || !r.models.length) {
+        toast((r as DiscoverResponse).error || "端点未返回模型", "err");
+        return;
+      }
+      updateProvider(i, { models: r.models });
+      toast(`嗅探到 ${r.count} 个模型，保存后重启生效`);
+    } catch (e: any) { toast(`嗅探失败: ${e.message}`, "err"); }
+    finally { setDiscovering((prev) => ({ ...prev, [i]: false })); }
+  };
+
+  const discoverAll = async () => {
+    if (!providers.length) { toast("请先添加端点", "err"); return; }
+    setDiscoveringAll(true);
+    try {
+      const next = [...providers];
+      let total = 0;
+      let failed = 0;
+      for (let i = 0; i < next.length; i++) {
+        if (!next[i].base_url?.trim()) { failed++; continue; }
+        try {
+          const r = await sniff(next[i]);
+          if (r.ok && r.models.length) {
+            next[i] = { ...next[i], models: r.models };
+            total += r.models.length;
+          } else { failed++; }
+        } catch { failed++; }
+      }
+      setProviders(next);
+      toast(`嗅探完成：${total} 个模型${failed ? `，${failed} 个端点失败` : ""}`);
+    } finally { setDiscoveringAll(false); }
+  };
 
   return (
     <SettingsCard title="模型路由与注册" sub="单模型连接 / 多 API 聚合 · owner 决定归属（agent 自主 / user 需授权）"
@@ -106,28 +160,46 @@ export const ModelConfigEditor: React.FC<{
         <div>
           <div className="flex items-center justify-between mb-2">
             <span className="section-title">API 端点（providers）</span>
-            <button className="btn btn-secondary" style={{ height: 26, fontSize: 11 }} onClick={addProvider}>
-              <Plus size={12} /> 添加端点
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button className="btn btn-secondary" style={{ height: 26, fontSize: 11 }}
+                disabled={discoveringAll || !providers.length} onClick={discoverAll}>
+                {discoveringAll ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} 嗅探全部
+              </button>
+              <button className="btn btn-secondary" style={{ height: 26, fontSize: 11 }} onClick={addProvider}>
+                <Plus size={12} /> 添加端点
+              </button>
+            </div>
           </div>
-          {!providers.length && (
+          {!providers.length ? (
             <p className="text-[11px] py-2" style={{ color: "var(--nwa-label-caption)" }}>
               未配置端点时走单模型模式（使用上方「连接与生成参数」中的 API 地址 / 密钥）
+            </p>
+          ) : (
+            <p className="text-[11px] pb-2" style={{ color: "var(--nwa-label-caption)" }}>
+              点击「嗅探」自动拉取 OpenAI 兼容 <code className="code-inline">/models</code> 目录；嗅探结果需保存并重启生效。
             </p>
           )}
           <div className="space-y-2.5">
             {providers.map((p, i) => (
               <div key={i} className="rounded-lg p-3 space-y-2" style={{ background: "var(--nwa-layer-2)" }}>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <Cpu size={13} style={{ color: "var(--nwa-accent)" }} />
-                    <span className="text-[12px] font-medium" style={{ color: "var(--nwa-label-primary)" }}>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Cpu size={13} className="shrink-0" style={{ color: "var(--nwa-accent)" }} />
+                    <span className="text-[12px] font-medium truncate" style={{ color: "var(--nwa-label-primary)" }}>
                       {p.id || `端点 ${i + 1}`}
                     </span>
+                    {p.auto_discovered && <Badge tone="acc">已嗅探</Badge>}
                   </div>
-                  <button className="icon-button" title="删除端点" onClick={() => removeProvider(i)}>
-                    <Trash2 size={13} />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button className="btn btn-secondary" style={{ height: 24, fontSize: 10.5 }}
+                      disabled={!!discovering[i] || !p.base_url?.trim()}
+                      onClick={() => discoverProvider(i)}>
+                      {discovering[i] ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} 嗅探
+                    </button>
+                    <button className="icon-button" title="删除端点" onClick={() => removeProvider(i)}>
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <input className="field text-[11.5px]" placeholder="ID（如 kilo）" value={p.id}
@@ -138,11 +210,17 @@ export const ModelConfigEditor: React.FC<{
                     onChange={(e) => updateProvider(i, { base_url: e.target.value })} />
                   <input className="field text-[11.5px] col-span-2" type="password" placeholder="API Key" value={p.api_key}
                     onChange={(e) => updateProvider(i, { api_key: e.target.value })} />
-                  <input className="field text-[11.5px] col-span-2" placeholder="模型 ID（逗号分隔）"
+                  <input className="field text-[11.5px] col-span-2" placeholder="模型 ID（逗号分隔，可留空自动嗅探）"
                     value={(p.models || []).join(", ")}
                     onChange={(e) => updateProvider(i, {
                       models: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
                     })} />
+                  <label className="flex items-center gap-2 text-[11px] col-span-2"
+                    style={{ color: "var(--nwa-label-secondary)" }}>
+                    <input type="checkbox" checked={p.auto_discover !== false}
+                      onChange={(e) => updateProvider(i, { auto_discover: e.target.checked })} />
+                    启动时自动嗅探（仅在模型列表为空时补全）
+                  </label>
                 </div>
               </div>
             ))}
@@ -159,7 +237,7 @@ export const ModelConfigEditor: React.FC<{
           </div>
           {!models.length && (
             <p className="text-[11px] py-2" style={{ color: "var(--nwa-label-caption)" }}>
-              未显式声明时，provider 里的模型默认归 agent 自主使用
+              未显式声明时，provider 里的模型默认归 agent 自主使用；嗅探到的模型也是 agent 资产
             </p>
           )}
           <div className="space-y-2.5">
@@ -208,7 +286,7 @@ export const ModelConfigEditor: React.FC<{
         </div>
 
         <p className="text-[10.5px] leading-relaxed" style={{ color: "var(--nwa-label-caption)" }}>
-          修改后点击顶部「保存」，需重启服务生效。计费模块暂未接入，调用会记录模型与 token 到审计日志。
+          修改后点击顶部「保存」，需重启服务生效；嗅探结果也需保存才会持久化。计费模块暂未接入，调用会记录模型与 token 到审计日志。
         </p>
       </div>
     </SettingsCard>

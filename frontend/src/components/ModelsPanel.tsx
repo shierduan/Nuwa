@@ -1,6 +1,6 @@
 /** 模型注册与聚合调用面板：provider 状态、模型清单、owner、auto 决策结果 */
 import React from "react";
-import { Cpu, RefreshCw, Sparkles, Wifi, WifiOff } from "lucide-react";
+import { Cpu, Loader2, RefreshCw, Sparkles, Wifi, WifiOff } from "lucide-react";
 import { api } from "../api";
 import { Badge, EmptyState, SettingsCard, Spinner, toast } from "./ui";
 
@@ -10,6 +10,11 @@ interface ModelInfo {
 }
 interface ProviderInfo {
   id: string; base_url: string; models: string[]; note: string; available: boolean;
+  auto_discover?: boolean; auto_discovered?: boolean;
+}
+interface DiscoverReport {
+  ok: boolean; enabled?: boolean; providers: { id: string; count: number; added: number }[];
+  added: number; errors?: string[]; error?: string;
 }
 interface ModelsResponse {
   configured: boolean; models: ModelInfo[]; providers: ProviderInfo[];
@@ -19,6 +24,7 @@ interface ModelsResponse {
 export const ModelsPanel: React.FC = () => {
   const [data, setData] = React.useState<ModelsResponse | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [discovering, setDiscovering] = React.useState(false);
 
   const refresh = React.useCallback(async () => {
     setBusy(true);
@@ -31,12 +37,33 @@ export const ModelsPanel: React.FC = () => {
   }, []);
   React.useEffect(() => { refresh(); }, [refresh]);
 
+  const discover = async () => {
+    setDiscovering(true);
+    try {
+      const r = await api.post<DiscoverReport>("/api/models/refresh", { force: true });
+      if (!r.ok) {
+        toast(r.error || r.errors?.join("；") || "嗅探失败", "err");
+        return;
+      }
+      toast(r.added ? `嗅探完成，新增 ${r.added} 个模型` : "嗅探完成，无新增模型");
+      await refresh();
+    } catch (e: any) { toast(`嗅探失败: ${e.message}`, "err"); }
+    finally { setDiscovering(false); }
+  };
+
   if (busy && !data) return <div className="flex justify-center py-16"><Spinner /></div>;
 
   return (
     <div className="space-y-4">
       <SettingsCard title="模型路由" sub="多 API 聚合 · auto 自主选模型 · 调用经能力网关"
-        right={<button className="btn btn-secondary" onClick={refresh}><RefreshCw size={13} /> 刷新</button>}>
+        right={
+          <div className="flex items-center gap-1.5">
+            <button className="btn btn-secondary" disabled={discovering} onClick={discover}>
+              {discovering ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} 嗅探模型
+            </button>
+            <button className="btn btn-secondary" onClick={refresh}><RefreshCw size={13} /> 刷新</button>
+          </div>
+        }>
         {!data?.configured ? (
           <div className="py-4 space-y-2">
             <p className="text-[13px]" style={{ color: "var(--nwa-label-primary)" }}>当前为单模型模式</p>
@@ -82,6 +109,7 @@ export const ModelsPanel: React.FC = () => {
                     <Cpu size={14} style={{ color: "var(--nwa-accent)" }} />
                     <span className="text-[13px] font-medium" style={{ color: "var(--nwa-label-primary)" }}>{p.id}</span>
                     <span className="text-[11px] truncate" style={{ color: "var(--nwa-label-caption)" }}>{p.base_url}</span>
+                    {p.auto_discovered && <Badge tone="acc">已嗅探</Badge>}
                   </div>
                   {p.available
                     ? <Badge tone="green"><span className="inline-flex items-center gap-1"><Wifi size={11} /> 可用</span></Badge>
@@ -128,6 +156,7 @@ export const ModelsPanel: React.FC = () => {
       </SettingsCard>
 
       <p className="text-[11px] leading-relaxed" style={{ color: "var(--nwa-label-caption)" }}>
+        点击「嗅探模型」会从已配置端点拉取 <code className="code-inline">/models</code> 目录（本次运行生效，写入配置需到「配置编辑」保存并重启）。
         每次调用（含 auto 决策）都经能力网关裁决并写入审计；审计记录选中模型与 token 估计。计费对接模块暂未接入。
       </p>
     </div>

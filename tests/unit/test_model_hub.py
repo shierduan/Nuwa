@@ -8,7 +8,9 @@ from nuwa_core.assets import (
     AGENT_OPERATIONS, NON_SIDE_EFFECT_OPERATIONS, Asset, AssetKind, AssetRegistry, RiskLevel,
 )
 from nuwa_core.capability_gateway import CapabilityGateway
-from nuwa_core.model_hub import ModelHub, ModelSpec
+from nuwa_core.model_hub import (
+    ModelHub, ModelSpec, discover_remote_models, extract_model_ids, normalize_api_base_url,
+)
 
 
 class _FakeCompletions:
@@ -119,6 +121,90 @@ def test_chat_routes_to_model_provider():
         ModelSpec(id="m1", provider_id="p1"), messages=[{"role": "user", "content": "hi"}]))
     assert resp.usage.total_tokens == 42
     assert fake.chat.completions.calls[0]["model"] == "m1"
+
+
+# ---------------- 模型目录嗅探 ----------------
+
+def test_extract_model_ids_accepts_openai_payload_and_dedupes():
+    payload = {"data": [{"id": "m1"}, {"id": "m2"}, {"id": "m1"}]}
+    assert extract_model_ids(payload) == ["m1", "m2"]
+    assert extract_model_ids({"models": ["a", "b", "a"]}) == ["a", "b"]
+    assert extract_model_ids({"data": [SimpleNamespace(id="x")]}) == ["x"]
+
+
+def test_normalize_api_base_url_rejects_invalid_values():
+    assert normalize_api_base_url("  http://127.0.0.1:1234/v1/  ") == "http://127.0.0.1:1234/v1"
+    with pytest.raises(ValueError):
+        normalize_api_base_url("")
+    with pytest.raises(ValueError):
+        normalize_api_base_url("ftp://example.com/v1")
+
+
+def test_discover_remote_models_uses_openai_sdk(monkeypatch):
+    captured = {}
+
+    class _FakeModels:
+        async def list(self):
+            return SimpleNamespace(data=[SimpleNamespace(id="a"), SimpleNamespace(id="b")])
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.models = _FakeModels()
+            self.closed = False
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr("openai.AsyncOpenAI", _FakeOpenAI)
+    ids = asyncio.run(discover_remote_models("http://p1/v1", "k1", timeout=3))
+    assert ids == ["a", "b"]
+    assert captured["base_url"] == "http://p1/v1"
+    assert captured["api_key"] == "k1"
+    assert captured["timeout"] == 3.0
+
+
+def test_refresh_discovered_models_fills_only_empty_providers(monkeypatch):
+    cfg = {
+        "model_providers": [
+            {"id": "p1", "base_url": "http://p1/v1", "api_key": "k", "models": []},
+            {"id": "p2", "base_url": "http://p2/v1", "api_key": "k", "models": ["existing"]},
+        ],
+    }
+    hub = ModelHub(cfg)
+
+    async def fake_discover(base_url, api_key="", timeout=10.0):
+        return ["a", "b"] if "p1" in base_url else ["should-not-apply"]
+
+    monkeypatch.setattr("nuwa_core.model_hub.discover_remote_models", fake_discover)
+    report = asyncio.run(hub.refresh_discovered_models())
+    assert report["added"] == 2
+    assert report["providers"] == [{"id": "p1", "count": 2, "added": 2}]
+    providers = {p["id"]: p for p in hub.list_providers()}
+    assert providers["p1"]["models"] == ["a", "b"]
+    assert providers["p1"]["auto_discovered"] is True
+    assert providers["p2"]["models"] == ["existing"]
+    by_id = {m["id"]: m for m in hub.list_models()}
+    assert by_id["a"]["owner"] == "agent"
+    assert by_id["a"]["capability"] == "自动嗅探自 p1"
+
+
+def test_refresh_discovered_models_force_keeps_explicit_owner(monkeypatch):
+    cfg = {
+        "model_providers": [{"id": "p1", "base_url": "http://p1/v1", "api_key": "k", "models": ["m"]}],
+        "models": [{"id": "m", "provider_id": "p1", "owner": "user", "capability": "私有"}],
+    }
+    hub = ModelHub(cfg)
+
+    async def fake_discover(base_url, api_key="", timeout=10.0):
+        return ["m", "new"]
+
+    monkeypatch.setattr("nuwa_core.model_hub.discover_remote_models", fake_discover)
+    report = asyncio.run(hub.refresh_discovered_models(force=True))
+    assert report["added"] == 1
+    by_id = {m["id"]: m for m in hub.list_models()}
+    assert by_id["m"]["owner"] == "user"  # 显式归属不覆盖
+    assert by_id["new"]["owner"] == "agent"
 
 
 # ---------------- 网关：L0 自主 / L3 授权语义 ----------------
