@@ -78,6 +78,7 @@ python nuwactl.py --help     # 项目管理 CLI
 三层，职责边界如下：
 
 - `nuwa_core/`：内核、状态、记忆、情绪、技能与指标，不依赖 Web 框架
+- `nuwa_core/intent.py`：意图生成（状态 → 提案 → 网关裁决，不执行）
 - `nuwa_server/`：FastAPI 应用、路由、会话存储（SQLModel + aiosqlite）、内核单例
 - `frontend/`：React 18 + TypeScript + Vite 6 单页应用，构建产物由 FastAPI 托管
 
@@ -175,6 +176,11 @@ graph_data = cortex.export_graph(limit=300)
 | GET | `/api/analytics` | Token / 消息量统计 |
 | GET/POST/PUT/DELETE | `/api/cron` | 定时任务 CRUD |
 | POST | `/api/cron/{job_id}/run` | 立即执行定时任务 |
+| GET | `/api/assets` | 资产清单与授权状态 |
+| POST/DELETE | `/api/assets/{asset_id}/grant` | 授予 / 撤销资产操作权 |
+| GET | `/api/audit` | 技能与意图的裁决审计（最新在前） |
+| GET | `/api/intents` | 最近的意图提案与网关裁决 |
+| POST | `/api/intents/generate` | 按当前驱动力生成意图（只提案，不执行） |
 
 关于 SSE：`/api/chat` 用 `event: <name>\ndata: <json>` 格式。`skill_loaded` 事件在流式过程中累积到列表，随 `done` 事件前的处理一并发给用户端，并非在技能触发瞬间单独推送。
 

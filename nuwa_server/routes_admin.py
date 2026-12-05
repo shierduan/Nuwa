@@ -318,6 +318,36 @@ async def get_audit(limit: int = Query(100, ge=1, le=1000)) -> Dict[str, Any]:
 
 
 # ======================================================================
+# 意图生成（状态 → 想做什么，只提案不执行）
+# ======================================================================
+
+@router.get("/intents")
+async def list_intents(
+    limit: int = Query(50, ge=1, le=200),
+    status: Optional[str] = Query(None, description="proposed/allowed/blocked/needs_confirmation"),
+) -> Dict[str, Any]:
+    """最近的意图提案及其网关裁决（最新在前）"""
+    try:
+        kernel = service.get_kernel()
+        return {"intents": kernel.recent_intents(limit=limit, status=status)}
+    except Exception as e:
+        logger.exception("读取意图列表失败")
+        return {"intents": [], "error": str(e)}
+
+
+@router.post("/intents/generate")
+async def generate_intents() -> Dict[str, Any]:
+    """按当前驱动力生成意图并提交网关裁决；不会执行任何动作"""
+    try:
+        kernel = service.get_kernel()
+        intents = kernel.generate_intents(trigger_source="proactive")
+        return {"intents": intents, "executed": False}
+    except Exception as e:
+        logger.exception("生成意图失败")
+        raise HTTPException(500, f"生成意图失败: {e}")
+
+
+# ======================================================================
 # 定时任务面板
 # ======================================================================
 

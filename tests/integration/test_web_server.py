@@ -71,6 +71,12 @@ def client(tmp_path_factory):
         _llm_available = True
         memory_cortex = FakeCortex()
 
+        def generate_intents(self, trigger_source="proactive"):
+            return [{"type": "social", "status": "blocked", "executed": False}]
+
+        def recent_intents(self, limit=50, status=None):
+            return [{"type": "social", "status": "blocked"}]
+
     tmp = tmp_path_factory.mktemp("webtest")
     fake_cron = CronStore(tmp / "cron.json")
     fake_cron.start = lambda: None
@@ -286,6 +292,20 @@ class TestChatSSE:
         assert "技能加载完成" in body
         # 技能正文确实进入了第二次调用的 system_instruction
         assert any(c and "DEMO_BODY_CONTENT" in c for c in calls)
+
+
+class TestIntents:
+    def test_generate_intents(self, client):
+        r = client.post("/api/intents/generate")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["executed"] is False
+        assert body["intents"][0]["type"] == "social"
+
+    def test_list_intents(self, client):
+        r = client.get("/api/intents", params={"limit": 10})
+        assert r.status_code == 200
+        assert r.json()["intents"][0]["status"] == "blocked"
 
 
 class TestAuth:

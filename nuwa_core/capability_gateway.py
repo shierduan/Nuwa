@@ -142,18 +142,10 @@ class CapabilityGateway:
         self.registry.register_asset(asset)
         return asset
 
-    def check(self, skill_name: str, description: str = "",
-              declared_risk: Optional[int] = None,
-              operation: str = "execute",
-              trigger_source: str = "user") -> Decision:
-        """裁决一次技能执行请求
-
-        Returns:
-            Decision：allowed=False 时调用方必须终止；needs_confirmation=True
-            时必须先取得人工确认。
-        """
-        asset = self.ensure_skill_asset(skill_name, description, declared_risk)
-        risk = asset.risk
+    def _decide(self, asset: Asset, operation: str, trigger_source: str,
+                risk_override: Optional[int] = None) -> Decision:
+        """对已登记的资产执行统一裁决链（授权 → 来源 → 确认）"""
+        risk = asset.risk if risk_override is None else risk_override
 
         # 1) 授权检查：资产是否可用
         if not self.registry.is_authorized(asset.id, operation):
@@ -184,6 +176,40 @@ class CapabilityGateway:
             )
 
         return Decision(allowed=True, risk=risk, asset_id=asset.id)
+
+    def check(self, skill_name: str, description: str = "",
+              declared_risk: Optional[int] = None,
+              operation: str = "execute",
+              trigger_source: str = "user") -> Decision:
+        """裁决一次技能执行请求（会按需登记技能资产）"""
+        asset = self.ensure_skill_asset(skill_name, description, declared_risk)
+        return self._decide(asset, operation, trigger_source)
+
+    def check_target(self, asset_id: str, operation: str = "read",
+                     declared_risk: Optional[int] = None,
+                     trigger_source: str = "proactive") -> Decision:
+        """裁决一次针对已登记资产的意图（不登记、不执行）
+
+        用于意图生成：目标资产必须已存在，否则按保守策略拦截。
+        意图自报的风险只会被抬高、不会被降低（取资产风险与预估的较大值）。
+        """
+        asset = self.registry.get_asset(asset_id)
+        if asset is None:
+            return Decision(
+                allowed=False,
+                risk=RiskLevel.L3,
+                asset_id=asset_id,
+                reason="目标资产未登记，按保守策略拦截",
+            )
+        risk = None
+        if declared_risk is not None:
+            try:
+                declared = max(RiskLevel.L0, min(RiskLevel.L3, int(declared_risk)))
+                risk = max(asset.risk, declared)
+            except (TypeError, ValueError):
+                logger.warning("资产 %s 的风险预估非法: %r", asset_id, declared_risk)
+                risk = RiskLevel.L3
+        return self._decide(asset, operation, trigger_source, risk_override=risk)
 
 
 def get_capability_gateway(registry: AssetRegistry) -> CapabilityGateway:

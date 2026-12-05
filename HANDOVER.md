@@ -1,7 +1,7 @@
 # 交接文档（Handover）
 
 > 编写时间：2026-12-05
-> 对应提交：`f0db399` → `0db7d17`（共 10 个 commit）
+> 对应提交：`f0db399` → `0db7d17`（原 10 个 commit）+ 意图生成（最新提交）
 > 工作区状态：干净，无未提交改动
 
 本文档面向接手本项目的开发者，说明**当前状态、本轮改了什么、什么还没验证、下一步怎么做**。
@@ -23,6 +23,7 @@ Nuwa 是**实验性、研究性质**的 AI Agent 原型：不微调模型权重�
 - `nuwa_core/nuwa_kernel_async.py` —— 内核主链路（`process_input` 是核心）
 - `nuwa_core/nuwa_state.py` —— 状态模型 + 17 维向量契约
 - `nuwa_core/assets.py` / `capability_gateway.py` / `audit.py` —— 资产、网关、审计
+- `nuwa_core/intent.py` —— 意图生成（状态 → 提案 → 网关裁决，不执行）
 - `nuwa_server/app.py` / `routes_admin.py` —— Web 服务与 API
 - `frontend/` —— WebUI 源码（构建产物输出到 `nuwa_server/static/dist/`）
 
@@ -42,6 +43,7 @@ Nuwa 是**实验性、研究性质**的 AI Agent 原型：不微调模型权重�
 | `b1015c2` | 技能执行止血 + 审计日志 |
 | `b7e6ea9` | 清理过期测试，修语义场梯度边界缺陷 |
 | `0db7d17` | 资产注册表 + 授权记录 + 能力网关 |
+| 最新提交 | 意图生成：状态 → 意图提案 → 网关裁决（不执行）+ API |
 
 ### 2.1 状态向量：17 维契约（重要）
 
@@ -108,10 +110,10 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 134 passed, 12 skipped, 1 warning
+# 141 passed, 12 skipped, 1 warning
 ```
 
-分层：unit 97 passed / integration 21 passed + 8 skipped / 根 tests 16 passed + 4 skipped。
+分层：unit 102 passed / integration 23 passed + 8 skipped / 根 tests 16 passed + 4 skipped。新增意图生成 5 个单测 + 2 个 Web API 用例。
 
 **注意**：`pytest` 直接跑会挂起，必须排除 `tests/run_real_llm_test.py`（需要真实 LLM）。
 
@@ -174,22 +176,24 @@ docker compose logs -f nuwa-core
 
 ## 六、下一步做什么
 
-### 6.1 优先级最高：意图生成（批次 6.5 最后一步）
+### 6.1 意图生成（批次 6.5 最后一步，已完成）
 
-这是目前**唯一能让"好奇心高 → 主动去查点什么"真正成立**的部分。它必须排在网关之后——现在网关已经能兜底了。
+`nuwa_core/intent.py` 已落地，批次 6.5 五步（止血 → 审计 → 资产 → 网关 → 意图）全部完成：
 
-设计要点（详见 `PLAN.md` 第六·五章）：
-- 从 drives 映射意图类型：`social_hunger` 高 → 沟通类；`curiosity` 高 → 探索类；
-- 意图需定义 schema（类型、目标、理由、所需资产、风险级别预估）；
-- **意图不能直接执行**，只能提交给能力网关。
+- 从 drives 映射：`social_hunger > 0.6` → 沟通类（目标 `user.channel.message/send`，预估 L3）；`curiosity > 0.6` → 探索类（目标 `agent.memory/read`，预估 L0）。非法 / NaN 驱动力按 0 处理，不触发；
+- 意图 schema：类型、目标、理由、所需资产、风险预估、证据、状态与网关裁决；
+- **意图只提案、不执行**：`IntentEngine.propose()` 把每条意图交给 `CapabilityGateway.check_target()`，结果写入审计（`permitted` 表示获准但**未执行**）；即便裁决允许，也不会调用技能或发消息；
+- 资产侧新增 `user.channel.message` 占位资产（user 类，默认不可用；授权后 L3 仍需人工确认），让"想说话"有明确边界；
+- 网关新增 `check_target()`：对已登记资产做统一裁决，目标不存在按 L3 保守拦截；意图自报风险只抬不降；
+- 内核提供 `generate_intents()` / `recent_intents()`，管理 API 为 `GET /api/intents` 与 `POST /api/intents/generate`。
 
-现状事实（不要误判）：内核已有心跳 → 累积 `social_hunger` → 超阈值 0.6 概率触发 → 生成 1-2 句话，动作空间**只有"说一句话"**。主动发消息是 L3 外部副作用，授权层是其前置条件。
+**重要边界**：主内核 `NuwaKernelAsync.start_heartbeat()` 当前仍是空实现，生理 tick 只在 `process_input` 末尾发生。因此意图目前由显式 API / 方法调用生成，尚未接入心跳自动触发；把它接到主动对话通道属于批次 7（路线 B）的工作，且必须先解决 L3 授权与人工确认。
 
 ### 6.2 其余待办
 
 | 事项 | 说明 |
 | --- | --- |
-| 前端资产面板 | `/api/assets` 与授权接口已就绪，WebUI 未展示 |
+| 前端资产 / 意图面板 | `/api/assets`、`/api/audit`、`/api/intents` 已就绪，WebUI 未展示 |
 | 批次 6 技能大一统 | 收敛三套实现（`SkillManager` / `SkillRegistry` / dsh 插件），**破坏性，需单独评审** |
 | 批次 7 差异化主线 | 路线 A（记忆引擎）或路线 B（个人伴侣），需先决策 |
 | 批次 8 MCP Server | 与授权模型共用 |

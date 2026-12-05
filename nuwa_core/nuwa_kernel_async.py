@@ -335,6 +335,9 @@ class NuwaKernelAsync:
         from .capability_gateway import CapabilityGateway
         self._assets = get_asset_registry(data_dir, project_name)
         self._gateway = CapabilityGateway(self._assets)
+        # 意图引擎：状态 → 想做什么。只产出提案并提交网关裁决，从不执行。
+        from .intent import IntentEngine
+        self._intents = IntentEngine(self._gateway, audit=self._audit)
         logger.info("技能系统已初始化，技能目录: %s", self.skills_dir)
 
         # 18. AgentSkills 初始化
@@ -351,6 +354,21 @@ class NuwaKernelAsync:
 
         logger.info("NuwaKernel 初始化完成")
         logger.info("=" * 60)
+
+    # ==================== 意图生成 ====================
+
+    def generate_intents(self, trigger_source: str = "proactive") -> List[Dict[str, Any]]:
+        """从当前状态生成意图并提交网关裁决
+
+        这里**不执行**任何意图：裁决结果仅供管理面板与后续流程使用。
+        """
+        return [intent.to_dict()
+                for intent in self._intents.propose(self.state, trigger_source=trigger_source)]
+
+    def recent_intents(self, limit: int = 50,
+                       status: Optional[str] = None) -> List[Dict[str, Any]]:
+        """最近的意图提案（最新在前）"""
+        return self._intents.recent(limit=limit, status=status)
 
     def _init_agent_skills(self):
         """初始化统一技能注册表（Agent Skills / dsh 技能包 / Python AgentSkill 三源合并）

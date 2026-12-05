@@ -128,7 +128,7 @@ class AssetRegistry:
         self._assets: Dict[str, Asset] = {}
         self._grants: Dict[str, Grant] = {}
         self._load()
-        self._register_builtin_agent_assets()
+        self._register_builtin_assets()
 
     # ---------------- 持久化 ----------------
 
@@ -168,8 +168,14 @@ class AssetRegistry:
 
     # ---------------- 内置资产 ----------------
 
-    def _register_builtin_agent_assets(self) -> None:
-        """登记"它的资产"：默认可自主使用，L0 只读为主"""
+    def _register_builtin_assets(self) -> None:
+        """登记内置资产
+
+        - agent 资产：默认可自主使用，L0 只读为主
+        - user 资产占位：主动消息渠道默认**不可见不可用**，只有用户显式
+          授权后才进入 delegated；即便授权，L3 仍须人工确认。
+          它让"社交饥渴 → 想说话"这条意图有明确的资产边界。
+        """
         builtins = [
             Asset(
                 id="agent.memory",
@@ -194,6 +200,14 @@ class AssetRegistry:
                 risk=RiskLevel.L0,
                 description="已注册技能及其正文",
                 operations=["read", "execute"],
+            ),
+            Asset(
+                id="user.channel.message",
+                name="主动消息渠道（用户资产）",
+                kind=AssetKind.USER,
+                risk=RiskLevel.L3,
+                description="用户社交渠道：默认不可用，授权后仍需人工确认才能发送",
+                operations=["send"],
             ),
         ]
         for asset in builtins:
