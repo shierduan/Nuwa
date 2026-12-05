@@ -76,6 +76,8 @@ class NuwaConfig:
     active_dialogue_cooldown: float = 30.0
     social_hunger_threshold: float = 0.6
     active_trigger_probability: float = 0.3
+    # 心跳中生成意图的间隔（秒）：心跳本身每秒 tick 生理，意图按此间隔提案
+    intent_interval: float = 30.0
 
     # 人格演化配置
     evolution_cooldown: float = 21600.0  # 6小时

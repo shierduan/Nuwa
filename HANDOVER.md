@@ -1,7 +1,7 @@
 # 交接文档（Handover）
 
 > 编写时间：2026-12-05
-> 对应提交：`f0db399` → `96ebd7b`（共 11 个 commit）
+> 对应提交：`f0db399` → 最新 HEAD（含意图生成与心跳接入）
 > 工作区状态：干净，无未提交改动
 
 本文档面向接手本项目的开发者，说明**当前状态、本轮改了什么、什么还没验证、下一步怎么做**。
@@ -43,7 +43,8 @@ Nuwa 是**实验性、研究性质**的 AI Agent 原型：不微调模型权重�
 | `b1015c2` | 技能执行止血 + 审计日志 |
 | `b7e6ea9` | 清理过期测试，修语义场梯度边界缺陷 |
 | `0db7d17` | 资产注册表 + 授权记录 + 能力网关 |
-| 最新提交 | 意图生成：状态 → 意图提案 → 网关裁决（不执行）+ API |
+| 意图生成 | 状态 → 意图提案 → 网关裁决（不执行）+ API |
+| 心跳接入 | 主内核心跳每秒推进生理、按间隔生成意图；WebUI 生命周期接入 |
 
 ### 2.1 状态向量：17 维契约（重要）
 
@@ -110,10 +111,10 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 141 passed, 12 skipped, 1 warning
+# 145 passed, 12 skipped, 1 warning
 ```
 
-分层：unit 102 passed / integration 23 passed + 8 skipped / 根 tests 16 passed + 4 skipped。新增意图生成 5 个单测 + 2 个 Web API 用例。
+分层：unit 106 passed / integration 23 passed + 8 skipped / 根 tests 16 passed + 4 skipped。新增意图生成 5 个单测 + 2 个 Web API 用例，心跳接入 4 个单测。
 
 **注意**：`pytest` 直接跑会挂起，必须排除 `tests/run_real_llm_test.py`（需要真实 LLM）。
 
@@ -187,7 +188,13 @@ docker compose logs -f nuwa-core
 - 网关新增 `check_target()`：对已登记资产做统一裁决，目标不存在按 L3 保守拦截；意图自报风险只抬不降；
 - 内核提供 `generate_intents()` / `recent_intents()`，管理 API 为 `GET /api/intents` 与 `POST /api/intents/generate`。
 
-**重要边界**：主内核 `NuwaKernelAsync.start_heartbeat()` 当前仍是空实现，生理 tick 只在 `process_input` 末尾发生。因此意图目前由显式 API / 方法调用生成，尚未接入心跳自动触发；把它接到主动对话通道属于批次 7（路线 B）的工作，且必须先解决 L3 授权与人工确认。
+**心跳自动触发已接入**：`NuwaKernelAsync.start_heartbeat()` 不再是空实现——每秒推进 `drive_system.update(dt)`，每 `intent_interval` 秒调用 `_intents.propose()`。WebUI 的 `app.py` lifespan 在启动时调用、关停时停止；CLI（main_async/server_async）原本就调用这两个方法，现在真正生效。
+
+避免双重计数的关键：`process_input` 末尾的 `_tick_physiology()` 在心跳运行期间直接返回（心跳已是生理 tick 的唯一来源）；心跳停止后按轮次 tick 保持原行为。心跳的 dt 封顶 60 秒，离线时长由加载时的离线衰减处理。
+
+配置：`config.yaml` 的 `enable_heartbeat`（默认 true）与 `intent_interval`（默认 30 秒）由内核直读；关闭心跳后 `start_heartbeat()` 不创建任务，按轮次 tick 仍工作。
+
+**仍然没有做**：心跳只生成意图提案并写审计，不调用技能、不发消息、不触发 `on_message_callback`；把 L3 沟通意图接到主动发消息通道属批次 7（路线 B），必须先补人工确认。`/api/status` 增加 `heartbeat` 字段便于观察是否运行。
 
 ### 6.2 其余待办
 

@@ -163,7 +163,7 @@ graph_data = cortex.export_graph(limit=300)
 | GET/POST | `/api/sessions` | 会话列表 / 新建会话 |
 | GET/PUT/DELETE | `/api/sessions/{sid}` | 会话详情 / 改名 / 删除 |
 | GET | `/api/search` | 消息全文搜索 |
-| GET | `/api/status` | 内核状态、运行时长（`uptime_seconds` / `uptime_hint`）、技能摘要、最近会话 |
+| GET | `/api/status` | 内核状态、运行时长（`uptime_seconds` / `uptime_hint`）、心跳状态、技能摘要、最近会话 |
 | GET | `/api/skills` | 技能目录（含来源与冲突） |
 | GET | `/api/skills/{name}` | 单条技能详情（按需加载正文） |
 | PUT | `/api/skills/{name}/toggle` | 技能启停 |
@@ -216,7 +216,7 @@ graph_data = cortex.export_graph(limit=300)
 | 内存优化 | `memory_history_max`、`memory_warning_mb`、`memory_critical_mb`、`memory_cleanup_interval` |
 | 状态与梦境 | `state_save_interval`、`state_file_name`、`dream_interval`、`dream_batch_size` |
 | 主动对话 | `active_dialogue_cooldown`、`social_hunger_threshold`、`active_trigger_probability` |
-| 系统与实验开关 | `enable_heartbeat`、`enable_debug_mode`、`log_level`、`enable_semantic_field`（黎曼语义场，默认开启） |
+| 系统与实验开关 | `enable_heartbeat`、`intent_interval`（心跳生成意图间隔，默认 30s）、`enable_debug_mode`、`log_level`、`enable_semantic_field`（黎曼语义场，默认开启） |
 | 项目路径 | `project_name`、`data_dir`、`model_dir` |
 | 渠道 | `channels.feishu`（现有配置启用）、`channels.dingtalk` / `channels.wecom`（注释示例） |
 | Web 服务 | `server.host`、`server.port`、`server.auth_token` |

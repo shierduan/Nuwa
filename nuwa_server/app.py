@@ -47,6 +47,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await store.init()
     except Exception:
         logger.exception("会话库初始化失败")
+    kernel = None
     try:
         kernel = service.get_kernel()
         logger.info("内核就绪: llm_available=%s", getattr(kernel, "_llm_available", False))
@@ -54,13 +55,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("技能注册表: %d 项", registry.count() if registry else 0)
     except Exception:
         logger.exception("内核预热失败（服务仍启动，对话时降级）")
+    # web 入口此前从不启动心跳：状态只在对话轮次推进，意图提案不会自动发生。
+    # 用 getattr 兼容测试里的假内核。
+    try:
+        starter = getattr(kernel, "start_heartbeat", None)
+        if callable(starter):
+            starter()
+    except Exception:
+        logger.exception("心跳启动失败（服务仍启动）")
     try:
         from .routes_admin import get_cron_store
         get_cron_store().start()
     except Exception:
         logger.exception("定时任务调度启动失败")
     yield
-    # 关停：停止定时任务
+    # 关停：停止心跳（会保存状态）与定时任务
+    try:
+        stopper = getattr(kernel, "stop_heartbeat", None)
+        if callable(stopper):
+            stopper()
+    except Exception:
+        logger.exception("心跳停止失败")
     try:
         from .routes_admin import get_cron_store
         get_cron_store().stop()

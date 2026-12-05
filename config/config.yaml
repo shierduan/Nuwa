@@ -53,6 +53,8 @@ dream_batch_size: 1000
 active_dialogue_cooldown: 30.0
 social_hunger_threshold: 0.6
 active_trigger_probability: 0.3
+# 心跳每隔多少秒检查一次状态并生成意图（只提案、不执行）
+intent_interval: 30.0
 
 # ========== 人格演化配置 ==========
 evolution_cooldown: 21600.0

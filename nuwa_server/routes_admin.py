@@ -68,6 +68,12 @@ async def get_status() -> Dict[str, Any]:
             "uptime_seconds": uptime_seconds,
             "uptime_hint": _format_uptime(uptime_seconds),
             "last_interaction_timestamp": getattr(kernel.state, "last_interaction_timestamp", None),
+            "heartbeat": {
+                "enabled": bool(getattr(kernel, "_heartbeat_enabled", False)),
+                "running": bool(getattr(kernel, "_heartbeat_running", False)),
+                "intent_interval": float(getattr(kernel, "_intent_interval", 0.0)),
+                "last_intent_time": float(getattr(kernel, "_last_intent_time", 0.0)),
+            },
         }
     except Exception as e:
         logger.exception("获取内核状态失败")

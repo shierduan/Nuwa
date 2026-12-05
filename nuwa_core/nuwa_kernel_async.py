@@ -288,9 +288,12 @@ class NuwaKernelAsync:
         self._last_semantic_analysis: Dict[str, Any] = {}
 
         # 11. 心跳循环控制
+        self._heartbeat_enabled, self._intent_interval = self._read_heartbeat_config()
         self._heartbeat_running = False
         self._heartbeat_task = None
         self._last_heartbeat_time = time.time()
+        # 意图提案间隔由 config.yaml 的 intent_interval 控制；首次心跳即可提案
+        self._last_intent_time = 0.0
 
         # 12. 主动对话控制
         self._last_active_dialogue_time = 0.0
@@ -396,15 +399,85 @@ class NuwaKernelAsync:
             logger.exception("SkillRegistry 初始化失败，技能目录注入不可用: %s", e)
 
     def start_heartbeat(self):
-        """启动心跳循环"""
-        # 这里可以添加心跳循环逻辑
-        # 目前暂时为空实现
-        pass
+        """启动心跳循环（幂等）
+
+        心跳负责两件事：
+        1. 每秒推进生理节律（神经递质代谢 / 社交饥渴增长 / 情绪回归）；
+        2. 每 ``intent_interval`` 秒从当前状态生成意图提案并提交网关裁决。
+
+        **心跳不执行任何意图**：不触发技能、不发消息、不调用回调。
+        主动发消息属 L3，必须经用户授权与人工确认，属于批次 7 的范畴。
+        """
+        if not self._heartbeat_enabled:
+            logger.info("心跳已通过 config.yaml 的 enable_heartbeat=false 关闭")
+            return
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning("没有运行中的事件循环，无法启动心跳")
+            return
+        self._heartbeat_running = True
+        self._last_heartbeat_time = time.time()
+        self._heartbeat_task = loop.create_task(self._heartbeat_loop())
+        logger.info("💓 心跳循环已启动（意图间隔 %ss）", self._intent_interval)
 
     def stop_heartbeat(self):
-        """停止心跳循环"""
-        # 这里可以添加心跳循环停止逻辑
-        # 目前暂时为空实现
+        """停止心跳循环并保存当前状态"""
+        self._heartbeat_running = False
+        task = self._heartbeat_task
+        self._heartbeat_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        try:
+            self.save_state()
+        except Exception as e:  # noqa: BLE001 - 停服时保存失败不应阻断退出
+            logger.warning("心跳停止时保存状态失败: %s", e)
+        logger.info("💓 心跳循环已停止")
+
+    async def _heartbeat_loop(self):
+        """心跳主循环：生理 tick + 意图提案（只提案，不执行）"""
+        self._heartbeat_running = True
+        logger.info("💓 心跳循环运行中")
+        try:
+            while self._heartbeat_running:
+                now = time.time()
+                dt = now - self._last_heartbeat_time
+                self._last_heartbeat_time = now
+                # 休眠/断点恢复后不要一次性补算过长时间；离线衰减在加载时已处理
+                dt = max(0.0, min(dt, 60.0))
+
+                if self.drive_system is not None and dt > 0:
+                    try:
+                        self.drive_system.update(dt)
+                    except Exception as e:
+                        logger.warning("心跳生理 tick 失败: %s", e)
+
+                if now - self._last_intent_time >= self._intent_interval:
+                    self._last_intent_time = now
+                    try:
+                        proposals = self._intents.propose(
+                            self.state, trigger_source="proactive"
+                        )
+                        for intent in proposals:
+                            logger.info("💭 心跳意图提案: %s (%s)",
+                                        intent.type, intent.status)
+                    except Exception as e:
+                        logger.warning("心跳意图生成失败: %s", e)
+
+                if now - self._last_save_time >= self._save_interval:
+                    self._last_save_time = now
+                    try:
+                        self.save_state()
+                    except Exception as e:
+                        logger.warning("心跳保存状态失败: %s", e)
+
+                await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._heartbeat_running = False
 
     # ==================== 梦境调度 ====================
 
@@ -590,6 +663,24 @@ class NuwaKernelAsync:
             self._audit.record(trigger_source, skill, query, outcome, detail)
         except Exception as e:  # noqa: BLE001 - 审计异常不应影响对话
             logger.warning("记录技能审计失败: %s", e)
+
+    def _read_heartbeat_config(self) -> tuple:
+        """读取 enable_heartbeat 与 intent_interval（默认启用 / 30 秒）
+
+        内核由 service.py 构造时不传 config 对象，因此与语义场开关一样直读
+        config/config.yaml；读取失败时保守启用，间隔取默认值。
+        """
+        enabled, interval = True, 30.0
+        try:
+            import yaml
+            cfg_path = Path("config") / "config.yaml"
+            if cfg_path.is_file():
+                cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+                enabled = bool(cfg.get("enable_heartbeat", True))
+                interval = float(cfg.get("intent_interval", 30.0) or 30.0)
+        except Exception:  # noqa: BLE001 - 配置读取失败不应阻断启动
+            logger.warning("读取心跳配置失败，使用默认值")
+        return enabled, max(1.0, min(interval, 3600.0))
 
     def _read_semantic_field_switch(self) -> bool:
         """读取 enable_semantic_field 配置（默认启用）
@@ -1349,8 +1440,11 @@ class NuwaKernelAsync:
 
         dt 取本轮真实耗时（封顶 1 小时）：初始化时的离线衰减已处理
         重启间隔，此处只累计本轮时长，避免双重计入。
+
+        心跳运行时不再走这条按轮次的 tick——心跳已每秒推进同一套生理系统，
+        两处同时更新会把社交饥渴 / 神经递质代谢速度翻倍。
         """
-        if self.drive_system is None:
+        if self._heartbeat_running or self.drive_system is None:
             return
 
         now = time.time()
