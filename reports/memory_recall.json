@@ -1,0 +1,180 @@
+{
+  "embedding": "HashingEmbedding (deterministic, no external model)",
+  "note": "链路正确性/相对差异评测，非语义质量评测；真实语义质量请装好本地模型后 用 --embedding sentence-transformers 重跑",
+  "results": [
+    {
+      "strategy": "keyword",
+      "corpus_size": 12,
+      "queries": 6,
+      "scores": {
+        "recall@1": 0.5,
+        "recall@3": 0.8333,
+        "recall@5": 0.8333
+      },
+      "details": [
+        {
+          "query": "周末有什么爱好",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "解释一下量子力学",
+          "hits": 4,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "工作上的打算",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "家里宠物",
+          "hits": 1,
+          "recall@1": 0.0,
+          "recall@3": 0.0,
+          "recall@5": 0.0
+        },
+        {
+          "query": "怎么称呼你喜欢的方式",
+          "hits": 5,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "最近读什么书",
+          "hits": 1,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        }
+      ],
+      "stats": {
+        "backend": "in_memory",
+        "count": 12
+      }
+    },
+    {
+      "strategy": "vector",
+      "corpus_size": 12,
+      "queries": 6,
+      "scores": {
+        "recall@1": 0.5,
+        "recall@3": 0.8333,
+        "recall@5": 0.8333
+      },
+      "details": [
+        {
+          "query": "周末有什么爱好",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "解释一下量子力学",
+          "hits": 5,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "工作上的打算",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "家里宠物",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 0.0,
+          "recall@5": 0.0
+        },
+        {
+          "query": "怎么称呼你喜欢的方式",
+          "hits": 5,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "最近读什么书",
+          "hits": 5,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        }
+      ],
+      "stats": {
+        "backend": "in_memory",
+        "count": 12
+      }
+    },
+    {
+      "strategy": "graph",
+      "corpus_size": 12,
+      "queries": 6,
+      "scores": {
+        "recall@1": 0.3333,
+        "recall@3": 0.8333,
+        "recall@5": 0.8333
+      },
+      "details": [
+        {
+          "query": "周末有什么爱好",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "解释一下量子力学",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "工作上的打算",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 0.0,
+          "recall@5": 0.0
+        },
+        {
+          "query": "家里宠物",
+          "hits": 5,
+          "recall@1": 0.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "怎么称呼你喜欢的方式",
+          "hits": 5,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        },
+        {
+          "query": "最近读什么书",
+          "hits": 5,
+          "recall@1": 1.0,
+          "recall@3": 1.0,
+          "recall@5": 1.0
+        }
+      ],
+      "stats": {
+        "backend": "in_memory",
+        "count": 12
+      }
+    }
+  ]
+}

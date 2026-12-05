@@ -183,10 +183,26 @@ class ConfigSaveRequest(BaseModel):
 
 @router.put("/config")
 async def put_config(req: ConfigSaveRequest) -> Dict[str, Any]:
-    """保存 config.yaml（下次会话/服务重启生效）"""
+    """保存 config.yaml，并热更新可安全变更的运行时配置。
+
+    心跳开关/间隔、意图阈值、语义场开关立即生效；LLM 连接、监听地址等
+    需要重建的配置通过 ``requires_restart`` 明确返回，不假装已生效。
+    """
     if not service.save_config(req.config):
         raise HTTPException(500, "保存失败，请检查配置格式")
-    return {"ok": True}
+    applied: List[str] = []
+    requires_restart: List[str] = []
+    try:
+        kernel = service.get_kernel()
+        apply = getattr(kernel, "apply_runtime_config", None)
+        if callable(apply):
+            result = apply(req.config) or {}
+            applied = list(result.get("applied") or [])
+            requires_restart = list(result.get("requires_restart") or [])
+    except Exception:
+        logger.exception("运行时配置热更新失败（已写入磁盘）")
+        requires_restart.append("配置热更新失败，需重启服务")
+    return {"ok": True, "applied": applied, "requires_restart": requires_restart}
 
 
 # ======================================================================

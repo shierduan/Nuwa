@@ -12,8 +12,8 @@ services:
     restart: unless-stopped
     ports:
       - "9119:9119"   # WebUI / 管理面板
-      - "8080:8080"   # 监控指标（JSON，仅 ws profile 下 server_async.py 启动）
-      - "8081:8081"   # Prometheus 指标（http_port+1，同上）
+      - "8080:8080"   # 监控指标（JSON，run_server.py 启动时初始化）
+      - "8081:8081"   # Prometheus 指标（http_port+1，需 prometheus-client）
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs

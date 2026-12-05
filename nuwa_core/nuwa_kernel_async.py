@@ -759,6 +759,64 @@ class NuwaKernelAsync:
             logger.warning("读取心跳配置失败，使用默认值")
         return enabled, max(1.0, min(interval, 3600.0))
 
+    def apply_runtime_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        """热更新可安全变更的配置；返回已生效项与需重启项。
+
+        只改运行时状态，不重建内核、不改 LLM 连接、不重连外部渠道。
+        需要重建的项由调用方（管理 API）明确告知用户，避免"保存了但没生效"。
+        """
+        applied: List[str] = []
+        requires_restart: List[str] = []
+
+        if "enable_heartbeat" in cfg:
+            enabled = bool(cfg["enable_heartbeat"])
+            self._heartbeat_enabled = enabled
+            applied.append("enable_heartbeat")
+            if not enabled and self._heartbeat_task is not None and not self._heartbeat_task.done():
+                # 不用 stop_heartbeat()：那会顺带关闭 MCP Client 并保存状态
+                self._heartbeat_running = False
+                self._heartbeat_task.cancel()
+                self._heartbeat_task = None
+                logger.info("心跳已热关闭")
+            elif enabled and (self._heartbeat_task is None or self._heartbeat_task.done()):
+                self.start_heartbeat()
+
+        if "intent_interval" in cfg:
+            try:
+                interval = float(cfg["intent_interval"])
+                self._intent_interval = max(1.0, min(interval, 3600.0))
+                applied.append("intent_interval")
+            except (TypeError, ValueError):
+                logger.warning("忽略非法的 intent_interval: %r", cfg["intent_interval"])
+
+        intents = getattr(self, "_intents", None)
+        if intents is not None:
+            for key, attr in (
+                ("social_hunger_threshold", "social_threshold"),
+                ("curiosity_threshold", "curiosity_threshold"),
+            ):
+                if key in cfg:
+                    try:
+                        setattr(intents, attr, float(cfg[key]))
+                        applied.append(key)
+                    except (TypeError, ValueError):
+                        logger.warning("忽略非法的 %s: %r", key, cfg[key])
+
+        if "enable_semantic_field" in cfg:
+            self._semantic_field_enabled = bool(cfg["enable_semantic_field"])
+            applied.append("enable_semantic_field")
+
+        # 重建内核/外部连接才能生效的配置，只提示不强行应用
+        for key in (
+            "llm_base_url", "llm_api_key", "llm_model_name", "llm_temperature",
+            "llm_max_tokens", "project_name", "data_dir", "model_dir",
+            "server", "mcp", "channels", "metrics_port",
+        ):
+            if key in cfg:
+                requires_restart.append(key)
+
+        return {"applied": applied, "requires_restart": requires_restart}
+
     def _read_semantic_field_switch(self) -> bool:
         """读取 enable_semantic_field 配置（默认启用）
 

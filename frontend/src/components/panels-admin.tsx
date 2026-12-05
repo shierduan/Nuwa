@@ -136,8 +136,13 @@ export const ConfigPanel: React.FC = () => {
   const save = async () => {
     try {
       const cfg = JSON.parse(text);
-      await api.put("/api/config", { config: cfg });
-      toast("配置已保存（重启服务后生效）");
+      const r = await api.put<{ ok: boolean; applied?: string[]; requires_restart?: string[] }>(
+        "/api/config", { config: cfg }
+      );
+      const applied = r.applied?.length ? `已生效: ${r.applied.join(", ")}` : "已写入磁盘";
+      toast(r.requires_restart?.length
+        ? `${applied}；需重启: ${r.requires_restart.join(", ")}`
+        : `${applied}（无需重启）`);
       setDirty(false);
     } catch (e: any) { toast(`保存失败: ${e.message}`, "err"); }
   };
@@ -157,7 +162,7 @@ export const ConfigPanel: React.FC = () => {
         onChange={(e) => { setText(e.target.value); setDirty(true); }}
       />
       <p className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--nwa-label-caption)" }}>
-        <RefreshCw size={11} /> 修改后需重启服务生效
+        <RefreshCw size={11} /> 心跳/意图阈值/语义场开关立即生效；LLM 与监听地址需重启
       </p>
     </SettingsCard>
   );

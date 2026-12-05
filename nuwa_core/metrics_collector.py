@@ -51,10 +51,16 @@ except ImportError:
 class MetricsConfig:
     """指标配置"""
     http_port: int = 8080
+    # 容器部署时必须绑定 0.0.0.0：旧版硬编码 localhost 导致端口映射后容器外无法访问
+    host: str = "127.0.0.1"
     metrics_path: str = "/metrics"
     enabled: bool = True
     buffer_size: int = 10000
     flush_interval: int = 30  # 秒
+
+    def __post_init__(self) -> None:
+        import os
+        self.host = os.environ.get("NUWA_METRICS_HOST", self.host)
 
 
 class MetricsCollector:
@@ -103,7 +109,7 @@ class MetricsCollector:
                             self.send_response(404)
                             self.end_headers()
 
-                server = HTTPServer(('localhost', self.config.http_port), MetricsHandler)
+                server = HTTPServer((self.config.host, self.config.http_port), MetricsHandler)
                 server.collector = self
 
                 # 启动服务器线程

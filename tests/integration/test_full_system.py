@@ -1,288 +1,231 @@
 """
-完整系统集成测试（已过期，整体跳过）
+完整系统集成测试（按当前架构重写）
 
-⚠️ 本文件围绕**已废弃的架构**编写，无法在当前代码上通过：
-  - NuwaState 曾有 emotion_valence / emotion_arousal / personality_openness /
-    personality_conscientiousness / context_complexity 等参数化字段，现已不存在；
-  - SelfEvolutionState.update_cycle() / cycle_count / adaptation_level 均已移除；
-  - MemoryCortex.retrieve_memory() → recall_by_emotion()；MemoryCortex 无 memory_graph；
-  - create_adaptive_controller() 不再接受 state_dim / action_dim（维度由 17 维契约推导）；
-  - PPOAgent.batch_size 属性已移除。
+覆盖真实存在的链路，不使用已废弃接口（emotion_valence / update_cycle /
+retrieve_memory / create_adaptive_controller(state_dim=...) 等）。
 
-保留本文件是为了记录这些接口的演进轨迹。**不应作为回归基线**。
-当前有效回归见 tests/integration/test_web_server.py、test_dream_e2e.py、
-tests/unit/test_kernels.py 等。
-
-如需恢复集成覆盖，应基于当前架构重写，而非修补本文件。
+链路：
+1. 17 维状态向量契约 → 驱动力 → 意图生成（derive_intents）→ 网关裁决；
+2. 状态数值清洗与时间推进；
+3. 记忆 → 语义场势能/演化（直接喂向量，不依赖 embedding）；
+4. 记忆库写入/统计（无 embedding 时降级不报错）；
+5. L3 意图 → 人工审批 → 批准后发送 + 审计 → 拒绝不发送（端到端，用内核方法）；
+6. 自我进化状态持久化。
 """
 
+from __future__ import annotations
+
+import math
+import time
+import types
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
-pytestmark = pytest.mark.skip(
-    reason="基于已废弃的参数化人格架构编写，需按当前 17 维状态模型重写"
+from nuwa_core.approval import ApprovalQueue
+from nuwa_core.assets import AssetRegistry, RiskLevel
+from nuwa_core.audit import AuditLog
+from nuwa_core.capability_gateway import CapabilityGateway
+from nuwa_core.intent import IntentEngine, IntentType, derive_intents
+from nuwa_core.nuwa_kernel_async import NuwaKernelAsync
+from nuwa_core.nuwa_state import (
+    DRIVE_KEYS,
+    EMOTION_KEYS,
+    NEUROTRANSMITTER_KEYS,
+    STATE_VECTOR_DIM,
+    NuwaState,
 )
 
 
-import pytest
-import numpy as np
-import sys
-import os
-import time
+def _full_intent_dict(status="needs_confirmation", risk=3):
+    """符合审批队列期望的意图字典（字段来自 Intent.to_dict）"""
+    return {
+        "id": "fs-intent-1",
+        "type": IntentType.SOCIAL,
+        "goal": "user.channel.message/send",
+        "reason": "社交饥渴较高，想和你说句话",
+        "required_assets": [{"asset_id": "user.channel.message", "operation": "send"}],
+        "risk_estimate": risk,
+        "created_at": time.time(),
+        "status": status,
+        "decisions": [{
+            "allowed": False, "risk": risk, "asset_id": "user.channel.message",
+            "needs_confirmation": True, "reason": "L3 动作需要人工确认",
+        }],
+    }
 
-# 添加项目路径
-project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, project_root)
-sys.path.insert(0, os.path.join(project_root, 'nuwa_core'))
 
-from nuwa_core.nuwa_state import NuwaState
-from nuwa_core.memory_cortex import MemoryCortex
-from nuwa_core.adaptive_pid import AdaptivePIDController, create_adaptive_controller
-from nuwa_core.riemannian_semantic_field import RigorousSemanticField
-from nuwa_core.self_evolution_state import SelfEvolutionState
+class TestStateIntentGatewayFlow:
+    """状态 → 意图 → 网关（只提案不执行）"""
 
-
-class TestFullSystemIntegration:
-    """完整系统集成测试"""
-    
-    def test_memory_to_pid_flow(self, tmp_path):
-        """测试记忆 → PID控制流程"""
-        # 1. 初始化记忆系统
-        cortex = MemoryCortex(project_name="integration_test", data_dir=str(tmp_path))
-        
-        # 2. 存储记忆
-        memories = [
-            "用户表达了积极的情绪",
-            "讨论了复杂的技术问题",
-            "需要谨慎的回答",
-            "表现出好奇心",
-        ]
-        
-        for mem in memories:
-            cortex.store_memory(mem, {"importance": 0.5})
-        
-        # 3. 创建状态（基于记忆）
+    def test_drives_produce_intents_and_gateway_decides(self, tmp_path):
+        registry = AssetRegistry(tmp_path / "assets.json")
+        gateway = CapabilityGateway(registry)
+        engine = IntentEngine(gateway, audit=AuditLog(tmp_path / "audit.jsonl"))
         state = NuwaState()
-        
-        # 4. 创建自适应PID
-        controller = create_adaptive_controller(kp=1.0, ki=0.1, kd=0.01)
-        
-        # 5. 计算控制输出
-        output = controller.update_parameters(state, performance=0.8)
-        
-        # 验证流程完成
-        assert output is not None
-        assert isinstance(cortex.get_stats(), dict)
-    
-    def test_semantic_field_with_memory(self, tmp_path):
-        """测试语义场与记忆系统的集成"""
-        # 1. 创建语义场（基于核心向量）
-        core_vector = np.random.rand(384)
-        core_vector = core_vector / np.linalg.norm(core_vector)
-        
-        field = RigorousSemanticField(core_vector=core_vector)
-        
-        # 2. 模拟记忆检索结果（向量）
-        memory_vectors = [
-            np.random.rand(384) for _ in range(5)
-        ]
-        
-        # 3. 对每个记忆向量计算势能
-        energies = []
-        for vec in memory_vectors:
-            vec = vec / np.linalg.norm(vec)
-            energy = field.calculate_potential_energy(vec)
-            energies.append(energy)
-        
-        # 4. 验证所有能量都是有限值
-        assert all(np.isfinite(e) for e in energies)
-        assert all(0 <= e <= 2.0 for e in energies)
-        
-        # 5. 演化一个状态
-        initial_state = np.random.rand(384)
-        initial_state = initial_state / np.linalg.norm(initial_state)
-        
-        evolved, info = field.evolve(initial_state, dt=0.02, iterations=10)
-        
+        state.drives["social_hunger"] = 0.9
+        state.drives["curiosity"] = 0.9
+
+        proposals = engine.propose(state, trigger_source="test")
+        assert proposals, "高驱动力应产生意图"
+        types_found = {p.type for p in proposals}
+        assert types_found == {IntentType.EXPLORE, IntentType.SOCIAL}
+        for intent in proposals:
+            assert intent.decisions, "意图必须提交网关"
+            assert intent.status in {"allowed", "needs_confirmation", "blocked"}
+
+        by_type = {i.type: i for i in proposals}
+        assert by_type[IntentType.EXPLORE].status == "allowed"
+        # user.channel.message 未授权，社交意图应被拦（不会执行）
+        assert by_type[IntentType.SOCIAL].status == "blocked"
+        # 通过后审批队列可接管（此处只提案，不直接发送）
+        assert registry.get_asset("agent.skill.intent.social") is None
+
+    def test_authorized_l3_needs_confirmation(self, tmp_path):
+        registry = AssetRegistry(tmp_path / "assets.json")
+        registry.grant("user.channel.message", operations=["send"])
+        engine = IntentEngine(
+            CapabilityGateway(registry), audit=AuditLog(tmp_path / "audit.jsonl")
+        )
+        state = NuwaState()
+        state.drives["social_hunger"] = 0.8
+        intents = engine.propose(state, trigger_source="user")
+        social = intents[0]
+        assert social.status == "needs_confirmation"
+        assert social.decisions[0]["needs_confirmation"] is True
+
+    def test_low_or_invalid_drives_produce_no_intents(self, tmp_path):
+        engine = IntentEngine(
+            CapabilityGateway(AssetRegistry(tmp_path / "assets.json")),
+            audit=AuditLog(tmp_path / "audit.jsonl"),
+        )
+        state = NuwaState()
+        for key in DRIVE_KEYS:
+            state.drives[key] = 0.1
+        assert engine.propose(state, trigger_source="test") == []
+        state.drives["social_hunger"] = float("nan")
+        state.drives["curiosity"] = float("inf")
+        assert engine.propose(state, trigger_source="test") == []
+
+
+class TestStateVectorContract:
+    """17 维契约与数值推进"""
+
+    def test_vector_dim_and_finite_values(self):
+        state = NuwaState()
+        vec = state.to_vector()
+        assert len(vec) == STATE_VECTOR_DIM == 17
+        assert STATE_VECTOR_DIM == (
+            2 + len(EMOTION_KEYS) + len(DRIVE_KEYS) + 1
+            + len(NEUROTRANSMITTER_KEYS) + 1
+        )
+        assert all(math.isfinite(float(v)) for v in vec)
+
+    def test_state_update_advances_time_in_range(self):
+        state = NuwaState()
+        state.update(delta_time=1.0, source="test")
+        assert state.uptime >= 1.0
+        assert all(0.0 <= v <= 1.0 for v in state.to_vector())
+
+
+class TestSemanticFieldWithState:
+    """语义场与 17 维状态向量集成"""
+
+    def test_potential_and_evolution_finite(self):
+        from nuwa_core.riemannian_semantic_field import RigorousSemanticField
+
+        core = np.random.default_rng(0).normal(size=STATE_VECTOR_DIM)
+        core = core / np.linalg.norm(core)
+        field = RigorousSemanticField(core_vector=core)
+        vec = NuwaState().to_vector().astype(float)
+
+        energy = field.calculate_potential_energy(vec)
+        assert math.isfinite(energy)
+        evolved, info = field.evolve(vec, dt=0.01, iterations=5)
         assert evolved is not None
-        assert info['final_energy'] >= 0
-    
-    def test_self_evolution_with_system(self, tmp_path):
-        """测试自我进化与系统集成"""
-        # 1. 初始化自我进化状态
-        evolution_state = SelfEvolutionState()
-        
-        # 2. 创建系统组件
-        cortex = MemoryCortex(project_name="integration_test", data_dir=str(tmp_path))
-        controller = create_adaptive_controller(kp=1.0, ki=0.1, kd=0.01)
-        
-        # 3. 模拟多个交互周期
-        for cycle in range(3):
-            # 创建状态
-            state = NuwaState()
-            
-            # 更新控制器
-            performance = 0.7 + cycle * 0.1
-            controller.update_parameters(state, performance)
-            
-            # 存储记忆
-            cortex.store_memory(f"进化周期{cycle}", {"cycle": cycle})
-            
-            # 更新进化状态
-            evolution_state.update_state({})
-        
-        # 4. 验证进化
-        assert evolution_state.get_state() is not None
-        assert evolution_state.adaptation_level > 0
-        
-        # 5. 训练RL（如果数据足够）
-        if len(controller.rl_agent.memory) >= 32:
-            controller.rl_agent.train()
-            assert True  # 训练成功
-    
-    def test_complete_interaction_flow(self, tmp_path):
-        """测试完整的交互流程"""
-        # 系统初始化
-        cortex = MemoryCortex(project_name="integration_test", data_dir=str(tmp_path))
-        controller = create_adaptive_controller(kp=1.0, ki=0.1, kd=0.01)
-        evolution_state = SelfEvolutionState()
-        
-        # 模拟用户交互序列
-        interactions = [
-            {"input": "你好！", "response_time": 0.5, "user_satisfaction": 0.9},
-            {"input": "请解释量子计算", "response_time": 1.2, "user_satisfaction": 0.7},
-            {"input": "谢谢，很有帮助", "response_time": 0.3, "user_satisfaction": 0.95},
-        ]
-        
-        total_performance = 0
-        
-        for i, interaction in enumerate(interactions):
-            # 1. 记忆输入
-            cortex.store_memory(interaction["input"], {"sequence": i})
-            
-            # 2. 创建状态（基于交互历史）
-            state = NuwaState()
-            
-            # 3. 更新PID（性能基于响应时间和满意度）
-            perf = interaction["user_satisfaction"] * (1.0 / (1.0 + interaction["response_time"]))
-            controller.update_parameters(state, perf)
-            total_performance += perf
-            
-            # 4. 更新进化状态
-            evolution_state.update_state({})
-            
-            # 5. 检索相关记忆
-            relevant = cortex.recall_by_emotion(interaction["input"], top_k=3)
-        
-        # 验证
-        assert isinstance(cortex.get_stats(), dict)
-        assert evolution_state.get_state() is not None
-        assert total_performance > 0
-        
-        # 模拟训练
-        if len(controller.rl_agent.memory) >= 32:
-            controller.rl_agent.train()
-    
-        
-        # 4. 创建语义场
-        core_vector = np.random.rand(core_dim)
-        core_vector = core_vector / np.linalg.norm(core_vector)
-        
-        field = RigorousSemanticField(core_vector=core_vector)
-        
-        # 5. 计算视觉特征的势能
-        energy = field.calculate_potential_energy(visual_embedded)
-        
-        assert np.isfinite(energy)
-        assert 0 <= energy <= 2.0
-        
-        # 6. 演化状态
-        evolved, info = field.evolve(visual_embedded, iterations=5)
-        
-        assert evolved is not None
-    
-    def test_emotional_adaptation(self, tmp_path):
-        """测试情绪适应"""
-        # 1. 初始化系统
-        controller = create_adaptive_controller(kp=1.0, ki=0.1, kd=0.01)
-        cortex = MemoryCortex(project_name="integration_test", data_dir=str(tmp_path))
-        
-        # 2. 模拟情绪变化序列
-        emotional_states = [
-            (0.8, 0.7),  # 积极兴奋
-            (0.3, 0.6),  # 消极兴奋
-            (0.7, 0.2),  # 积极平静
-            (0.2, 0.3),  # 消极平静
-        ]
-        
-        adaptations = []
-        
-        for valence, arousal in emotional_states:
-            state = NuwaState()
-            
-            # 记录参数
-            prev_kp = controller.base_pid.kp
-            
-            # 更新
-            controller.update_parameters(state, performance=0.8)
-            
-            # 记录变化
-            adaptations.append(abs(controller.base_pid.kp - prev_kp))
-            
-            # 存储情绪记忆
-            cortex.store_memory(f"情绪状态: valence={valence:.2f}", {"emotion": "valence"})
-        
-        # 验证有适应发生
-        assert sum(adaptations) > 0
+        assert math.isfinite(float(info.get("final_energy", 0.0)))
+
+    def test_gradient_is_finite_and_shaped(self):
+        from nuwa_core.riemannian_semantic_field import RigorousSemanticField
+
+        core = np.ones(STATE_VECTOR_DIM, dtype=float) / math.sqrt(STATE_VECTOR_DIM)
+        field = RigorousSemanticField(core_vector=core)
+        grad = field.compute_riemannian_gradient(NuwaState().to_vector().astype(float))
+        assert grad.shape == (STATE_VECTOR_DIM,)
+        assert np.all(np.isfinite(grad))
+
+
+class TestMemoryIntegration:
+    """记忆写入/统计：无 embedding 时降级但不报错"""
+
+    def test_store_and_stats(self, tmp_path):
+        from nuwa_core.memory_cortex import MemoryCortex
+
+        cortex = MemoryCortex("integration_test", data_dir=str(tmp_path))
+        mid = cortex.store_memory("用户喜欢在周末徒步", {"importance": 0.7})
+        assert mid is None or isinstance(mid, str)
         assert isinstance(cortex.get_stats(), dict)
 
 
-class TestPerformanceUnderLoad:
-    """压力下的系统测试"""
-    
-    def test_high_frequency_updates(self, tmp_path):
-        """测试高频更新"""
-        controller = create_adaptive_controller(kp=1.0, ki=0.1, kd=0.01)
-        
-        start_time = time.time()
-        
-        # 1000次快速更新
-        for i in range(1000):
-            state = NuwaState()
-            controller.update_parameters(state, performance=0.8)
-        
-        elapsed = time.time() - start_time
-        
-        # 应该能在合理时间内完成（< 10秒）
-        assert elapsed < 10.0
-        
-        # 如果积累了足够的经验，训练一次
-        if len(controller.rl_agent.memory) >= 32:
-            train_start = time.time()
-            controller.rl_agent.train()
-            train_time = time.time() - train_start
-            
-            # 训练也应该快速
-            assert train_time < 5.0
-    
-    def test_large_memory_system(self, tmp_path):
-        """测试大规模记忆系统"""
-        cortex = MemoryCortex(project_name="integration_test", data_dir=str(tmp_path))
-        
-        # 存储大量记忆
-        num_memories = 100
-        
-        for i in range(num_memories):
-            content = f"测试记忆{i}: " + "这是一个较长的文本内容，用于测试记忆系统的性能表现。" * 10
-            cortex.store_memory(content, {"index": i, "importance": 0.5})
-        
-        # 检索测试
-        start_time = time.time()
-        results = cortex.recall_by_emotion("测试", top_k=10)
-        elapsed = time.time() - start_time
-        
-        assert len(results) > 0
-        assert elapsed < 2.0  # 检索应该快速
+class TestApprovalFlow:
+    """L3 意图 → 人工审批 → 发送/拒绝 + 审计（复用内核真实方法）"""
+
+    def _kernel_stub(self, tmp_path):
+        sent = []
+        stub = SimpleNamespace(
+            _approvals=ApprovalQueue(),
+            _audit=AuditLog(tmp_path / "approval-audit.jsonl"),
+            on_message_callback=lambda text: sent.append(text),
+        )
+        for name in ("pending_approvals", "_queue_intent_approvals",
+                     "_execute_proactive_message", "decide_approval"):
+            setattr(stub, name, types.MethodType(getattr(NuwaKernelAsync, name), stub))
+        return stub, sent
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_intent_only_queues(self, tmp_path):
+        stub, sent = self._kernel_stub(tmp_path)
+        intent = SimpleNamespace(
+            id="fs-heartbeat",
+            status="needs_confirmation",
+            to_dict=lambda: _full_intent_dict(),
+        )
+        count = await stub._queue_intent_approvals([intent])
+        assert count == 1
+        assert len(stub.pending_approvals()) == 1
+        assert sent == [], "未批准不得发送"
+
+    @pytest.mark.asyncio
+    async def test_approve_sends_once_and_audits(self, tmp_path):
+        stub, sent = self._kernel_stub(tmp_path)
+        approval = stub._approvals.propose(_full_intent_dict())
+        result = await stub.decide_approval(approval.id, True, decided_by="webui")
+        assert result["status"] == "executed"
+        assert sent == ["社交饥渴较高，想和你说句话"]
+        assert await stub.decide_approval(approval.id, True) is None  # 幂等
+        entry = stub._audit.read(limit=1)[0]
+        assert entry["outcome"] == "success"
+
+    @pytest.mark.asyncio
+    async def test_reject_never_sends(self, tmp_path):
+        stub, sent = self._kernel_stub(tmp_path)
+        approval = stub._approvals.propose(_full_intent_dict())
+        result = await stub.decide_approval(approval.id, False, decided_by="cli")
+        assert result["status"] == "rejected"
+        assert sent == []
+        assert stub._audit.read(limit=1)[0]["outcome"] == "blocked"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--cov=nuwa_core", "--cov-report=html"])
+class TestSelfEvolutionPersistence:
+    """自我进化状态持久化"""
+
+    def test_update_and_reload(self, tmp_path):
+        from nuwa_core.self_evolution_state import SelfEvolutionState
+
+        evo = SelfEvolutionState(data_dir=str(tmp_path), project_name="fs_test")
+        assert evo.update_state({"short_term_vibe": "平静而好奇"})
+        reloaded = SelfEvolutionState(data_dir=str(tmp_path), project_name="fs_test")
+        assert reloaded.get_state()["short_term_vibe"] == "平静而好奇"
+        # update_state 只写字段；evolution_count 由真正的演化流程递增，此处不应臆断
+        assert reloaded.get_evolution_count() == 0
