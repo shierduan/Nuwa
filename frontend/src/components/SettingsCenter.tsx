@@ -9,9 +9,10 @@ import {
 import { useApp, PanelKey } from "../store";
 import { StatusPanel, SkillsPanel, SessionsPanel } from "./panels-core";
 import {
-  MemoryPanel, ConfigPanel, AnalyticsPanel, CronPanel, LogsPanel,
+  MemoryPanel, AnalyticsPanel, CronPanel, LogsPanel,
   AssetsPanel, IntentsPanel, AuditPanel,
 } from "./panels-admin";
+import { ConfigEditor } from "./ConfigEditor";
 
 type SectionKey = Exclude<PanelKey, "chat" | "center">;
 
@@ -54,7 +55,7 @@ const PANELS: Record<SectionKey, React.FC> = {
   skills: SkillsPanel,
   sessions: SessionsPanel,
   memory: MemoryPanel,
-  config: ConfigPanel,
+  config: ConfigEditor,
   analytics: AnalyticsPanel,
   cron: CronPanel,
   logs: LogsPanel,
