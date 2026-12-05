@@ -537,6 +537,16 @@
     animation: nwa-dialog-in var(--nwa-dur-base) var(--nwa-ease);
   }
 
+  /* 控制台：分组设置面板（宽屏双栏，窄屏退化为单栏） */
+  .settings-center-panel {
+    width: min(1080px, 100%);
+    max-height: min(88vh, 940px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: nwa-dialog-in var(--nwa-dur-base) var(--nwa-ease);
+  }
+
   /* ---------------- Toast ---------------- */
   .toast {
     background: var(--nwa-toast-bg);
@@ -611,6 +621,23 @@
 @keyframes nwa-pulse-soft {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
+}
+
+/* ---------------- 控制台窄屏适配 ---------------- */
+@media (max-width: 760px) {
+  .settings-center-panel {
+    width: 100%;
+    max-height: 94vh;
+  }
+  .settings-center-panel > div:last-child {
+    flex-direction: column;
+  }
+  .settings-center-panel nav {
+    width: 100% !important;
+    max-height: 30vh;
+    border-right: 0 !important;
+    border-bottom: 0.5px solid var(--nwa-border-l2);
+  }
 }
 
 /* ---------------- 减弱动效 ---------------- */

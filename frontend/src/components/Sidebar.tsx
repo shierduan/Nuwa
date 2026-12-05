@@ -1,34 +1,16 @@
-/** dsh 式侧栏：Logo 区 → 会话列表（nav-item + accent 指示条） → 底部功能图标行 + 主题切换 */
+/** dsh 式侧栏：Logo 区 → 会话列表（nav-item + accent 指示条） → 底部控制台入口 + 主题切换 */
 import React from "react";
 import {
-  Activity, BarChart3, Bot, CalendarClock, Database, FileText,
-  LayoutDashboard, MessageSquarePlus, Moon, Puzzle, ScrollText, Search,
-  Settings, Shield, Sparkles, Sun, Trash2,
+  Bot, ChevronRight, MessageSquarePlus, Moon, Search, Settings, Sun, Trash2,
 } from "lucide-react";
 import { api, SessionInfo, fmtTime } from "../api";
-import { useApp, PanelKey } from "../store";
+import { useApp } from "../store";
 import { toast } from "./ui";
-
-/** 管理面板入口（打开模态对话框，而非切换页面） */
-const DIALOG_ENTRIES: { key: PanelKey; label: string; icon: React.ReactNode }[] = [
-  { key: "status", label: "状态", icon: <Activity size={16} /> },
-  { key: "skills", label: "技能", icon: <Puzzle size={16} /> },
-  { key: "sessions", label: "会话", icon: <LayoutDashboard size={16} /> },
-  { key: "memory", label: "记忆", icon: <Database size={16} /> },
-  { key: "analytics", label: "分析", icon: <BarChart3 size={16} /> },
-  { key: "cron", label: "定时任务", icon: <CalendarClock size={16} /> },
-  { key: "logs", label: "日志", icon: <FileText size={16} /> },
-  { key: "config", label: "配置", icon: <Settings size={16} /> },
-  { key: "assets", label: "资产", icon: <Shield size={16} /> },
-  { key: "intents", label: "意图", icon: <Sparkles size={16} /> },
-  { key: "audit", label: "审计", icon: <ScrollText size={16} /> },
-];
 
 export const Sidebar: React.FC = () => {
   const current = useApp((s) => s.currentSession);
   const setCurrent = useApp((s) => s.setCurrentSession);
   const openDialog = useApp((s) => s.openDialog);
-  const activeDialog = useApp((s) => s.activeDialog);
   const theme = useApp((s) => s.theme);
   const toggleTheme = useApp((s) => s.toggleTheme);
   const status = useApp((s) => s.status);
@@ -127,18 +109,22 @@ export const Sidebar: React.FC = () => {
         )}
       </nav>
 
-      {/* 底部：管理面板图标行（打开模态对话框） */}
+      {/* 底部：统一控制台入口（打开分组设置面板） */}
       <div className="shrink-0 px-3 pt-2" style={{ borderTop: "0.5px solid var(--nwa-border-l1)" }}>
-        <div className="grid grid-cols-4 gap-0.5 py-1.5">
-          {DIALOG_ENTRIES.map((n) => (
-            <button key={n.key}
-              className={`icon-button w-full ${activeDialog === n.key ? "is-active" : ""}`}
-              title={n.label}
-              onClick={() => openDialog(n.key)}>
-              {n.icon}
-            </button>
-          ))}
-        </div>
+        <button className="nav-item w-full px-3 py-2.5 mb-1" onClick={() => openDialog("center")}
+          title="打开控制台">
+          <span className="shrink-0 flex items-center justify-center rounded-lg"
+            style={{ width: 26, height: 26, background: "var(--nwa-layer-3)" }}>
+            <Settings size={15} style={{ color: "var(--nwa-accent)" }} />
+          </span>
+          <span className="min-w-0 ml-2.5 flex-1 text-left">
+            <span className="block text-[13px]" style={{ color: "var(--nwa-label-primary)" }}>控制台</span>
+            <span className="block text-[10px] mt-0.5" style={{ color: "var(--nwa-label-caption)" }}>
+              状态 · 技能 · 安全 · 系统
+            </span>
+          </span>
+          <ChevronRight size={15} style={{ color: "var(--nwa-label-caption)" }} />
+        </button>
 
         {/* 状态 + 主题切换行 */}
         <div className="flex items-center justify-between px-1 pb-3 pt-1">

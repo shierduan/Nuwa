@@ -18,11 +18,15 @@ logs/
 # 第三方参考代码副本（不参与镜像构建）
 参考项目代码/
 
+# 前端依赖本地已安装（111MB，Windows 原生模块），不进构建上下文
+frontend/node_modules/
+
 # 锁文件与临时文件
+# 注意：必须保留 frontend/package-lock.json，Dockerfile 的 npm ci 依赖它
 *.lock
-package-lock.json
 *.tmp
 *.bak
+!frontend/package-lock.json
 
 # 本地文档与示例（镜像内不需要）
 docs/

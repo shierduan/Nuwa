@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { api, StatusData, SkillInfo } from "./api";
 
 export type PanelKey =
-  | "chat" | "status" | "skills" | "sessions"
+  | "chat" | "center" | "status" | "skills" | "sessions"
   | "memory" | "config" | "analytics" | "cron" | "logs"
   | "assets" | "intents" | "audit";
 
