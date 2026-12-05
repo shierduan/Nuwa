@@ -296,9 +296,14 @@ pytest tests/integration -q
 `docker-compose.yml` 默认编排：WebUI 核心服务 + Prometheus + Grafana + Node Exporter。
 
 ```bash
+# 上服务器：LLM 密钥用环境变量注入，不写进挂载的 config.yaml
+export NUWA_LLM_API_KEY="<你的密钥>"
 docker compose up -d --build
-# 打开 http://localhost:9119
+# 打开 http://<服务器IP>:9119
 docker compose logs -f nuwa-core
+
+# 一键冒烟检查（前端/API/指标/心跳）
+python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 docker compose down
 ```
 
@@ -306,11 +311,15 @@ docker compose down
 
 端口：9119（WebUI）、8080（指标 JSON）、8081（Prometheus 指标）；Prometheus 在 9090，Grafana 在 3000，Node Exporter 在 9100。
 
-**指标服务的注意事项**：8080/8081 由 `metrics_collector` 提供，而它只在 `server_async.py`（WebSocket 入口）中启动，默认的 WebUI 入口 `run_server.py` **不启动指标服务**。因此默认 profile 下这两个端口无响应；需要指标与 WebSocket 时用可选 profile：
+**指标服务**：`run_server.py`（WebUI 默认/Docker CMD）已启动 8080/8081 指标服务，监听地址由 `NUWA_METRICS_HOST=0.0.0.0` 控制（容器外可访问）；`NUWA_METRICS_ENABLED=0` 可关闭。WebSocket 服务仍是可选 profile：
 
 ```bash
-docker compose --profile ws up -d --build   # 额外启动 WebSocket(8766) 与指标服务
+docker compose --profile ws up -d --build   # 额外启动 WebSocket(8766)
 ```
+
+**上服务器安全提示**：默认 `auth_token` 为空，暴露到公网前请在 `config/config.yaml` 设置 `server.auth_token`，客户端请求带 `X-Auth-Token` 头；冒烟脚本用 `--token` 参数。
+
+**LLM 配置**：`NUWA_LLM_API_KEY` / `NUWA_LLM_BASE_URL` / `NUWA_LLM_MODEL_NAME` 环境变量会覆盖 `config.yaml`（仅内存，不写回），便于多环境部署；不设置则使用 config.yaml 的值（仓库默认是占位符，对话会降级）。
 
 挂载卷：`./data`、`./logs`、`./config`（WebUI 容器）、`./config/prometheus.yml`、`./monitoring/grafana/`。
 

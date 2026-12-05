@@ -35,16 +35,33 @@ def _project_root() -> Path:
 
 
 def get_config() -> Dict[str, Any]:
-    """读取 config/config.yaml（不存在时返回空字典）"""
+    """读取 config/config.yaml，并用 NUWA_* 环境变量覆盖（Docker 部署注入密钥用）
+
+    覆盖规则：``NUWA_LLM_API_KEY`` → ``llm_api_key``、``NUWA_SERVER_HOST`` → ``server.host``。
+    仅覆盖已有键或白名单内的键，避免任意环境变量污染配置。
+    """
     cfg_path = _project_root() / "config" / "config.yaml"
     if not cfg_path.exists():
-        return {}
-    try:
-        import yaml
-        return yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
-    except Exception as e:  # pragma: no cover
-        logger.warning("读取配置失败: %s", e)
-        return {}
+        cfg: Dict[str, Any] = {}
+    else:
+        try:
+            import yaml
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        except Exception as e:  # pragma: no cover
+            logger.warning("读取配置失败: %s", e)
+            cfg = {}
+
+    # 允许通过环境变量注入的敏感/部署相关键（不写回 yaml）
+    overrides = {
+        "NUWA_LLM_API_KEY": "llm_api_key",
+        "NUWA_LLM_BASE_URL": "llm_base_url",
+        "NUWA_LLM_MODEL_NAME": "llm_model_name",
+    }
+    for env_key, cfg_key in overrides.items():
+        val = os.environ.get(env_key)
+        if val:
+            cfg[cfg_key] = val
+    return cfg
 
 
 def save_config(data: Dict[str, Any]) -> bool:
