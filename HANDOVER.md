@@ -1,7 +1,7 @@
 # 交接文档（Handover）
 
 > 编写时间：2026-12-05
-> 对应提交：`f0db399` → `9460a73`（主体）+ 文档同步提交
+> 对应提交：`f0db399` → `a429275`（主体）+ 文档同步提交
 > 工作区状态：干净，无未提交改动
 
 本文档面向接手本项目的开发者，说明**当前状态、本轮改了什么、什么还没验证、下一步怎么做**。
@@ -50,6 +50,11 @@ Nuwa 是**实验性、研究性质**的 AI Agent 原型：不微调模型权重�
 | 技能大一统 | `SkillRegistry` 成为唯一事实来源；`SkillManager` 退化薄适配；WebUI 与内核共用注册实例；MCP tool 可注册为技能 |
 | L3 闭环 | `approval.py` 人工审批队列；WebUI + CLI 双通道裁决；批准后经 `on_message_callback` 发送并写审计 |
 | MCP | Server 暴露记忆/状态/技能目录；Client 消费外部 Server；两侧共用能力网关 |
+| 指标入口修复 | `run_server.py`（WebUI 默认/Docker CMD）启动 8080 指标；`MetricsConfig.host` 支持 `NUWA_METRICS_HOST=0.0.0.0`（旧版硬编码 localhost 容器外不可达） |
+| 配置热重载 | `PUT /api/config` 立即生效：心跳开关/间隔、意图阈值、语义场开关；LLM/监听地址等返回 `requires_restart` 明确提示 |
+| 全系统测试重写 | `tests/integration/test_full_system.py` 从 7 个 skip 改为 12 个真实用例（17 维契约→意图→网关、语义场、审批、记忆、进化持久化） |
+| 路线 A 支撑 | 独立 `nuwa_memory` SDK（注入式 embedding + 内存存储降级）+ `scripts/evals/memory_recall_bench.py` Recall@k 对照实验与报告 |
+| MCP 真实联调 | `tests/integration/test_mcp_process_e2e.py`：真实 stdio 子进程跑 initialize/tools/list/tools/call/注册链路 |
 
 ### 2.1 状态向量：17 维契约（重要）
 
@@ -116,12 +121,12 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 158 passed, 12 skipped, 1 warning
+# 184 passed, 5 skipped, 1 warning
 ```
 
-分层：unit 119 passed / integration 23 passed + 8 skipped / 根 tests 16 passed + 4 skipped。本轮新增：17 维契约 2 个、审批闭环 5 个、MCP 5 个、情绪动力学契约断言修正 1 个。
+分层：本轮新增指标入口 2 个、配置热重载 3 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
 
-前端另做 `npx tsc --noEmit` 静态检查通过（未跑 `vite build`，Docker 构建仍未实测）。
+前端 `npx tsc --noEmit` 静态检查通过（未跑 `vite build`，Docker 构建仍未实测）。
 
 **注意**：`pytest` 直接跑会挂起，必须排除 `tests/run_real_llm_test.py`（需要真实 LLM）。
 
@@ -129,7 +134,7 @@ pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/t
 
 | 测试 | 原因 | 是否该恢复 |
 | --- | --- | --- |
-| `test_full_system.py`（7 个） | 基于**已废弃的参数化人格架构**（`update_cycle`/`cycle_count`/`adaptation_level`/`retrieve_memory`/`batch_size`/`state_dim` 全部移除） | 应按 17 维模型**重写**，不要修补 |
+| ~~`test_full_system.py`（7 个）~~ | **已按当前架构重写**：12 个真实用例，覆盖 17 维契约→意图→网关、语义场、审批闭环、记忆降级、进化持久化 | 已完成，不再是回归缺口 |
 | `test_time_travel.py`（2 个） | 缺 `sentence-transformers`，`embedding_model` 为 None，记忆无法存储 | 装依赖后自动恢复 |
 | `test_time_travel.py`（1 个） | 需要真实 LLM（LM Studio） | 可选 |
 | `test_riemannian_integration.py`（1 个） | 缺 `sentence-transformers` | 装依赖后自动恢复 |
@@ -170,25 +175,26 @@ docker compose logs -f nuwa-core
 - vite 的 `outDir` 是 `../nuwa_server/static/dist`，在 `/build` 下构建时产物落在 `/nuwa_server/static/dist`，这点已核对源码但未实跑；
 - `.dockerignore` 排除了 `tests/`、`docs/`、`examples/`，需确认没有误排必需文件。
 
-### 5.2 已知但未处理的运维问题
+### 5.2 运维问题（本轮已修两项）
 
-- **指标服务只在 WebSocket 入口启动**：`run_server.py`（WebUI 默认入口）**不启动** 8080/8081 指标服务，`metrics_collector` 只在 `server_async.py` 里初始化。默认 profile 下这两个端口无响应，需 `docker compose --profile ws` 或单独跑 `server_async.py`。
-- **`docker-compose.yml` 引用 `prometheus.yml` 的 8081 抓取目标**，与上面这条相关。
-- **配置写入不热重载**：`PUT /api/config` 覆盖 `config.yaml`，已创建的内核单例不会重新读取，需重启。
+- ✅ **指标服务入口已修**：`run_server.py`（WebUI 默认/Docker CMD）启动指标收集器；`MetricsConfig.host` 支持 `NUWA_METRICS_HOST`，修复旧版硬编码 `localhost` 导致容器端口映射后外部不可达。可用 `NUWA_METRICS_ENABLED=0` 关闭。
+- ✅ **配置热重载已做**：`PUT /api/config` 立即生效心跳开关/间隔、意图阈值、语义场开关；LLM 连接、监听地址等通过 `requires_restart` 明确提示（前端配置面板会显示）。
+- ⚠️ **8081 Prometheus 仍不可用**：当前环境缺 `prometheus-client`；装上后 `MetricsCollector` 会在 `http_port+1` 启动。
 
 ### 5.3 17 维改动的影响面
 
 `to_vector()` 从 13 维变 17 维，**所有消费状态向量的代码都要核对**。本轮已全局核对并补全：`experimental/adaptive_pid.py`、`self_evolution_rl.py` 都委托 `to_vector()`；前端/注释里的“13 维”全部纠正为“8 维情绪谱 / 17 维状态向量”。`tests/unit/test_emotion_dynamics.py` 的 `check()` 原本只打印不断言（假绿），已改为失败即抛错，并把契约断言改为 17 维。
 
-### 5.4 渠道真实连通与 MCP 外部 Server（未实测）
+### 5.4 渠道真实连通与 MCP 外部 Server
 
 - 飞书/钉钉/企微渠道代码存在，但**真实连通从未验证**；路线 B 的主动消息目前通过 `on_message_callback` 抽象，WebUI 默认落到本地收件箱（`nuwa_core/proactive_inbox.py`），CLI 才注入飞书等真实渠道。
-- MCP Server 用 stdio JSON-RPC 自实现，已单测 `initialize` / `tools/list` / `tools/call` / 网关拦截；**未与真实 MCP 客户端（Claude Desktop 等）联调**。
-- MCP Client 已单测参数映射与结果转换；配置中的外部 Server 启动/**tools/list 真实进程未实测**（默认 `mcp.servers: []`）。
+- ✅ **MCP 真实进程联调已做**：`tests/integration/test_mcp_process_e2e.py` 启动真实 Python 子进程跑 stdio JSON-RPC，验证 `initialize` / `tools/list` / `tools/call` / 网关拦截 / `register_mcp_tools` 全链路（5 个用例）。仍未与 Claude Desktop 等第三方客户端联调（协议自实现，未用官方 SDK）。
 
-### 5.5 路线 A 对照实验与记忆层 SDK（未做）
+### 5.5 路线 A 对照实验与记忆层 SDK（本轮完成）
 
-用户决策为“路线 B 为主 + A 能力支撑 + 工具/伙伴闭环”。A 侧目前复用既有图记忆/梦境巩固能力，并已通过 MCP 暴露；**对照实验基准集、Recall@k 报告、独立 `nuwa-memory` SDK 尚未做**。
+- ✅ 独立 SDK：`nuwa_memory/`（`MemoryClient` / `HashingEmbedding` / `InMemoryStore`），注入式 embedding，zvec 缺失时自动降级内存存储，不依赖 LLM/Web/授权网关。
+- ✅ 对照实验：`scripts/evals/memory_recall_bench.py` + 基准集（12 条记忆 / 6 查询），三种策略 keyword / vector / graph，输出 Recall@1/3/5 到 `reports/memory_recall.json`，解读见 `reports/memory_recall.md`。
+- ⚠️ 结果边界：哈希 embedding 下三类策略 Recall@3/5 均为 0.8333，图增强 Recall@1 反而下降到 0.3333（提示图权重需调参）；**这不是语义质量评测**，真实质量需本地模型下 `--embedding sentence-transformers` 重跑。
 
 ---
 
@@ -229,12 +235,11 @@ docker compose logs -f nuwa-core
 
 | 事项 | 说明 |
 | --- | --- |
-| Docker 实测 | 见 5.1，完全未验证 |
+| Docker 实测 | 见 5.1；当前机器无 `docker` 命令，无法实跑，只做静态核对 |
 | 渠道真实连通 | 飞书/钉钉/企微代码存在但未验证；WebUI 默认只写本地收件箱 |
-| 路线 A 对照实验 / SDK | 基准集、Recall@k 报告、独立 `nuwa-memory` SDK 未做 |
-| MCP 真实联调 | 未与真实 MCP 客户端/外部 Server 联调；配置默认 `mcp.servers: []` |
-| 恢复 `test_full_system.py` | 按当前架构重写，不要修补 |
-| 指标服务入口 | `run_server.py` 仍不启动 8080/8081 指标端口，见 5.2 |
+| MCP 第三方客户端 | 已做真实进程联调，但未与 Claude Desktop 等官方客户端对接（协议自实现） |
+| 记忆评测深化 | 扩大基准集（>50 组）、引入 MRR/nDCG、图增强权重调参、真实 embedding 重跑 |
+| 前端构建实测 | `tsc --noEmit` 通过，但未跑 `vite build` / Docker 多阶段构建 |
 
 ---
 

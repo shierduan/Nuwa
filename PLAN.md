@@ -344,6 +344,20 @@ async def _execute_prompt(self, prompt: str) -> str:
 - **批次 6.5（资产与授权）必须排在批次 7（差异化主线）之前**：路线 B 的主动发消息属 L3 外部副作用，路线 A 的 MCP 暴露能力同样需要授权模型，否则等于在无授权前提下放大能力；
 - 批次 6.5 内部顺序（止血 → 审计 → 资产 → 网关 → 意图）**不可颠倒**。
 
+### 7.1 本轮收尾补完（2026-12-05）
+
+批次 1–8 的主体实现已全部落地；本轮补齐收尾项并恢复验证覆盖：
+
+| 补完项 | 位置 | 说明 |
+| --- | --- | --- |
+| 指标入口 | `run_server.py` / `nuwa_core/metrics_collector.py` | WebUI 默认入口启动指标；`NUWA_METRICS_HOST` 修复容器端口映射不可达 |
+| 配置热重载 | `nuwa_core/nuwa_kernel_async.py` / `nuwa_server/routes_admin.py` | 安全项立即生效，需重建项返回 `requires_restart` |
+| 全系统测试 | `tests/integration/test_full_system.py` | 废弃架构的 7 个 skip → 12 个当前架构真实用例 |
+| 路线 A 支撑 | `nuwa_memory/` / `scripts/evals/memory_recall_bench.py` | 独立记忆 SDK + Recall@k 基准与报告（`reports/memory_recall.md`） |
+| MCP 进程联调 | `tests/integration/test_mcp_process_e2e.py` | 真实 stdio 子进程端到端 5 用例 |
+
+剩余外部依赖项（Docker 实测、渠道真实连通、第三方 MCP 客户端、真实 embedding 语义评测）见 `HANDOVER.md` 第五章。
+
 ---
 
 ## 八、需要你确认的决策点

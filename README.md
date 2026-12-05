@@ -82,6 +82,8 @@ python nuwactl.py --help     # 项目管理 CLI
 - `nuwa_core/approval.py`：L3 动作人工审批队列（WebUI 与 CLI 共用）
 - `nuwa_core/proactive_inbox.py`：WebUI 模式下主动消息的本地收件箱
 - `nuwa_core/mcp/`：MCP Server（暴露自身能力）与 Client（消费外部 Server）
+- `nuwa_memory/`：记忆层独立 SDK（注入式 embedding，zvec 缺失时自动降级内存存储）
+- `scripts/evals/memory_recall_bench.py`：记忆检索 Recall@k 对照实验；结果见 `reports/memory_recall.md`
 - `nuwa_server/`：FastAPI 应用、路由、会话存储（SQLModel + aiosqlite）、内核单例
 - `frontend/`：React 18 + TypeScript + Vite 6 单页应用，构建产物由 FastAPI 托管
 
@@ -174,7 +176,7 @@ graph_data = cortex.export_graph(limit=300)
 | GET | `/api/memory` | 语义检索记忆 |
 | GET | `/api/memory/graph` | 记忆图节点 / 边 / 社区 / 统计 |
 | GET | `/api/memory/{memory_id}/trajectory` | 单条记忆的演化轨迹 |
-| GET/PUT | `/api/config` | 读取 / 保存 `config/config.yaml` |
+| GET/PUT | `/api/config` | 读取 / 保存 `config/config.yaml`；PUT 后心跳/意图阈值/语义场开关立即生效，需重启的键通过 `requires_restart` 返回 |
 | GET | `/api/logs`、`/api/logs/files` | 日志查看（文件名白名单校验） |
 | GET | `/api/analytics` | Token / 消息量统计 |
 | GET/POST/PUT/DELETE | `/api/cron` | 定时任务 CRUD |
@@ -206,7 +208,19 @@ graph_data = cortex.export_graph(limit=300)
 
 `SkillManager` 已退化为薄适配层：发现、匹配、执行统一委托 `SkillRegistry`，ClawHub 的安装/卸载/搜索仍由它保留；Web 服务与内核共用同一个注册实例，避免“页面看到的技能”和“实际执行的技能”不一致。不可满足 `requires-*` / `os` 声明的技能会标为 `eligible=False`，不进 prompt 目录，也不可被执行；`user-invocable` / `disable-model-invocation` 在技能调用循环中生效。
 
-MCP 已双向接入：`nuwa_core/mcp/server.py` 把记忆检索、状态查询、技能目录暴露为 MCP tools（stdio JSON-RPC，`nuwactl mcp serve`）；`nuwa_core/mcp/client.py` 启动外部 MCP Server，把其 tools 注册为统一技能。两侧调用都经过能力网关裁决。
+MCP 已双向接入：`nuwa_core/mcp/server.py` 把记忆检索、状态查询、技能目录暴露为 MCP tools（stdio JSON-RPC，`nuwactl mcp serve`）；`nuwa_core/mcp/client.py` 启动外部 MCP Server，把其 tools 注册为统一技能。两侧调用都经过能力网关裁决。真实 stdio 子进程的端到端联调见 `tests/integration/test_mcp_process_e2e.py`。
+
+记忆层可脱离内核独立使用：
+
+```python
+from nuwa_memory import MemoryClient, HashingEmbedding
+
+client = MemoryClient("demo", data_dir="./data", embedding=HashingEmbedding())
+client.remember("用户喜欢周末徒步")
+hits = client.recall("周末爱好", top_k=3)
+```
+
+`HashingEmbedding` 零依赖、可复现；换成 SentenceTransformer 实例即可获得真实语义质量。Recall@k 对照实验：`python scripts/evals/memory_recall_bench.py --out reports/memory_recall.json`。
 
 仓库自带技能：`skills/find-skills`、`skills/multi-search-engine`、`skills/find-skills-0.1.0`。
 
@@ -259,6 +273,10 @@ pytest tests/integration -q
 | `test_web_server.py` | `tests/integration/` | Web API / SSE / 会话 / 鉴权 / uptime 语义 |
 | `test_dream_e2e.py` | `tests/integration/` | 梦境全流程（Mock LLM） |
 | `test_skill_registry_compat.py` | `tests/unit/` | 三源技能合并与渐进式披露 |
+| `test_full_system.py` | `tests/integration/` | 全系统链路：17 维契约 → 意图 → 网关、语义场、审批、记忆、进化 |
+| `test_mcp_process_e2e.py` | `tests/integration/` | MCP 真实 stdio 子进程的握手/工具列表/调用链路 |
+| `test_nuwa_memory_sdk.py` | `tests/unit/` | 记忆层 SDK 的注入式 embedding / 图召回 / 降级 |
+| `test_config_reload.py` / `test_metrics_entry.py` | `tests/unit/` | 配置热重载分类 / 指标服务入口接线 |
 | `test_graph_passthrough.py` | `tests/unit/` | 图记忆透传与访问计数同步 |
 | `test_consolidation.py` | `tests/unit/` | 记忆巩固 |
 | `test_emotion_dynamics.py` | `tests/unit/` | 情绪动力学 |
@@ -316,8 +334,8 @@ npm run build          # tsc --noEmit && vite build，产物写入 nuwa_server/s
 ## 已知限制
 
 - **可选依赖降级**：zvec、sentence-transformers、openai SDK、prometheus-client、psutil 缺失时以日志告警降级；此时向量召回、embedding、LLM 调用、指标等功能不可用。
-- **指标服务仅在 WebSocket 入口启动**：默认的 WebUI 入口（`run_server.py`）不启动 8080/8081 指标服务，需 `docker compose --profile ws` 或单独运行 `server_async.py`。
-- **配置写入立即生效但内核不热重载**：`PUT /api/config` 会覆盖 `config/config.yaml`，已创建的内核单例不会重新读取，需重启服务。
+- **指标服务端口**：`run_server.py`（WebUI 默认/Docker CMD）启动 JSON 指标端口 8080；监听地址由 `NUWA_METRICS_HOST` 控制（容器部署设 `0.0.0.0`，默认 `127.0.0.1`）。`NUWA_METRICS_ENABLED=0` 可关闭。8081 的 Prometheus 端点需 `prometheus-client`。
+- **配置热重载有边界**：`PUT /api/config` 立即生效心跳开关/间隔、意图阈值、语义场开关；LLM 连接、监听地址等需要重建的配置通过 `requires_restart` 返回，前端配置面板会显示提示。
 - **实验模块与主链路边界**：`experimental/` 存放未接入内核主链路的算法（当前为 `adaptive_pid.py`，PPO）。黎曼语义场虽属实验性算法，但已被主链路的记忆检索惊奇门控与语义演化分析依赖，故保留原位，可用配置项 `enable_semantic_field` 关闭。Q-learning 自我进化（`self_evolution_rl.py`）被 `kernel_di.py` 实际调用，同样保留原位。
 - **项目为实验性原型**：API、内部状态字段与技能格式仍可能调整。
 
