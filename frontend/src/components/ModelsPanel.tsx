@@ -41,9 +41,9 @@ export const ModelsPanel: React.FC = () => {
           <div className="py-4 space-y-2">
             <p className="text-[13px]" style={{ color: "var(--nwa-label-primary)" }}>当前为单模型模式</p>
             <p className="text-xs leading-relaxed" style={{ color: "var(--nwa-label-tertiary)" }}>
-              在配置中填写 <code className="code-inline">model_providers</code> 即可启用多模型聚合；
+              在「配置编辑 → 模型路由与注册」中填写 <code className="code-inline">model_providers</code> 即可启用多模型聚合；
               将 <code className="code-inline">llm_model_name</code> 设为 <code className="code-inline">auto</code>
-              让 Nuwa 自己挑模型。修改后需重启服务。
+              让 Nuwa 自己挑模型。保存后需重启服务。
             </p>
           </div>
         ) : (

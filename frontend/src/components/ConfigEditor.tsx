@@ -33,15 +33,6 @@ type Group = {
 
 const GROUPS: Group[] = [
   {
-    id: "llm", title: "大模型", sub: "模型连接与生成参数 · 修改需重启", icon: <Settings2 size={16} />,
-    fields: [
-      { key: "llm_base_url", label: "API 地址", type: "text", hint: "OpenAI 兼容端点", restart: true },
-      { key: "llm_api_key", label: "API 密钥", type: "password", sensitive: true, hint: "也可用 NUWA_LLM_API_KEY 环境变量注入", restart: true },
-      { key: "llm_temperature", label: "温度", type: "number", min: 0, max: 2, step: 0.1, restart: true },
-      { key: "llm_max_tokens", label: "最大 Token", type: "number", min: 256, step: 256, restart: true },
-    ],
-  },
-  {
     id: "proactive", title: "主动行为", sub: "心跳 · 意图 · 驱动力阈值 · 即时生效", icon: <Server size={16} />,
     fields: [
       { key: "enable_heartbeat", label: "启用心跳", type: "bool", hint: "关闭后不再自动推进生理与意图提案" },
@@ -227,8 +218,9 @@ export const ConfigEditor: React.FC = () => {
         </div>
       )}
 
-      {/* 多模型注册（结构化编辑） */}
-      <ModelConfigEditor config={config} onChange={(next) => { setConfig(next); setDirty(true); setResult(null); }} />
+      {/* 模型连接 / 路由 / 注册（单卡片，避免与旧「大模型」分组重复） */}
+      <ModelConfigEditor config={config} showSecrets={showSecrets}
+        onChange={(next) => { setConfig(next); setDirty(true); setResult(null); }} />
 
       {/* 分组表单 */}
       {GROUPS.map((g) => (

@@ -1,6 +1,6 @@
 /** 多模型注册配置编辑器：可视化增删 provider / 模型，指定 owner（agent/user） */
 import React from "react";
-import { Cpu, Plus, Trash2, Zap } from "lucide-react";
+import { Cpu, Plus, Server, Trash2, Zap } from "lucide-react";
 import { Badge, SettingsCard, toast } from "./ui";
 
 interface Provider {
@@ -14,11 +14,13 @@ interface Model {
 export const ModelConfigEditor: React.FC<{
   config: Record<string, any>;
   onChange: (next: Record<string, any>) => void;
-}> = ({ config, onChange }) => {
+  showSecrets?: boolean;
+}> = ({ config, onChange, showSecrets = false }) => {
   const providers: Provider[] = config.model_providers || [];
   const models: Model[] = config.models || [];
   const autoMode = String(config.llm_model_name || "").toLowerCase() === "auto";
 
+  const setField = (key: string, value: any) => onChange({ ...config, [key]: value });
   const setProviders = (next: Provider[]) => onChange({ ...config, model_providers: next });
   const setModels = (next: Model[]) => onChange({ ...config, models: next });
 
@@ -38,13 +40,59 @@ export const ModelConfigEditor: React.FC<{
   const removeModel = (i: number) => setModels(models.filter((_, idx) => idx !== i));
 
   return (
-    <SettingsCard title="模型注册" sub="多 API 聚合 · owner 决定归属（agent 自主 / user 需授权）"
+    <SettingsCard title="模型路由与注册" sub="单模型连接 / 多 API 聚合 · owner 决定归属（agent 自主 / user 需授权）"
       right={<Badge tone={autoMode ? "acc" : "dim"}>{autoMode ? "auto 自主选模型" : "指定模型"}</Badge>}>
       <div className="space-y-5">
+        {/* 连接与生成参数：原独立「大模型」分组，已合并至此 */}
+        <div>
+          <div className="flex items-center gap-1.5 mb-2">
+            <Server size={13} style={{ color: "var(--nwa-accent)" }} />
+            <span className="section-title">连接与生成参数</span>
+            <span className="text-[10px]" style={{ color: "var(--nwa-amber-600)" }}>修改需重启</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="col-span-2">
+              <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>
+                API 地址（OpenAI 兼容端点）
+              </label>
+              <input className="field text-[11.5px] w-full" placeholder="https://api.example.com/v1"
+                value={config.llm_base_url || ""}
+                onChange={(e) => setField("llm_base_url", e.target.value)} />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>
+                API 密钥
+                <span className="ml-1.5" style={{ color: "var(--nwa-label-caption)" }}>
+                  也可用 NUWA_LLM_API_KEY 环境变量注入
+                </span>
+              </label>
+              <input className="field text-[11.5px] w-full" autoComplete="off"
+                type={showSecrets ? "text" : "password"}
+                placeholder={!showSecrets && config.llm_api_key ? "••••••••" : "留空则使用环境变量"}
+                value={config.llm_api_key || ""}
+                onChange={(e) => setField("llm_api_key", e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>温度</label>
+              <input className="field text-[11.5px] w-full" type="number" min={0} max={2} step={0.1}
+                value={config.llm_temperature ?? 0.7}
+                onChange={(e) => setField("llm_temperature", e.target.value === "" ? "" : Number(e.target.value))} />
+            </div>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: "var(--nwa-label-secondary)" }}>最大 Token</label>
+              <input className="field text-[11.5px] w-full" type="number" min={256} step={256}
+                value={config.llm_max_tokens ?? 512}
+                onChange={(e) => setField("llm_max_tokens", e.target.value === "" ? "" : Number(e.target.value))} />
+            </div>
+          </div>
+        </div>
+
         {/* 路由模式 */}
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 items-center">
           <div>
-            <label className="text-[12.5px]" style={{ color: "var(--nwa-label-primary)" }}>路由模式</label>
+            <label className="text-[12.5px]" style={{ color: "var(--nwa-label-primary)" }}>
+              路由模式<span className="ml-1.5 text-[10px]" style={{ color: "var(--nwa-amber-600)" }}>重启</span>
+            </label>
             <p className="text-[10.5px] mt-0.5" style={{ color: "var(--nwa-label-caption)" }}>
               auto = Nuwa 自主选择；具体模型 ID = 固定调用
             </p>
@@ -64,7 +112,7 @@ export const ModelConfigEditor: React.FC<{
           </div>
           {!providers.length && (
             <p className="text-[11px] py-2" style={{ color: "var(--nwa-label-caption)" }}>
-              未配置端点时走单模型模式（使用上方 llm_base_url / llm_api_key）
+              未配置端点时走单模型模式（使用上方「连接与生成参数」中的 API 地址 / 密钥）
             </p>
           )}
           <div className="space-y-2.5">
