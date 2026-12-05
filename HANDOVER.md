@@ -1,7 +1,7 @@
 # 交接文档（Handover）
 
 > 编写时间：2026-12-05
-> 对应提交：`f0db399` → `d8808ea`（共 13 个 commit）
+> 对应提交：`f0db399` → `9460a73`（主体）+ 文档同步提交
 > 工作区状态：干净，无未提交改动
 
 本文档面向接手本项目的开发者，说明**当前状态、本轮改了什么、什么还没验证、下一步怎么做**。
@@ -45,6 +45,11 @@ Nuwa 是**实验性、研究性质**的 AI Agent 原型：不微调模型权重�
 | `0db7d17` | 资产注册表 + 授权记录 + 能力网关 |
 | 意图生成 | 状态 → 意图提案 → 网关裁决（不执行）+ API |
 | 心跳接入 | 主内核心跳每秒推进生理、按间隔生成意图；WebUI 生命周期接入 |
+| 17 维补全 | `self_evolution_rl.get_state_vector()` 委托契约；修复无 torch 时 `nn` 未定义；清理全部“13 维”过期文档与假绿测试 |
+| 前端面板 | WebUI 新增资产、意图、审计三个面板；意图面板含 L3 审批按钮与主动消息记录 |
+| 技能大一统 | `SkillRegistry` 成为唯一事实来源；`SkillManager` 退化薄适配；WebUI 与内核共用注册实例；MCP tool 可注册为技能 |
+| L3 闭环 | `approval.py` 人工审批队列；WebUI + CLI 双通道裁决；批准后经 `on_message_callback` 发送并写审计 |
+| MCP | Server 暴露记忆/状态/技能目录；Client 消费外部 Server；两侧共用能力网关 |
 
 ### 2.1 状态向量：17 维契约（重要）
 
@@ -111,10 +116,12 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 145 passed, 12 skipped, 1 warning
+# 158 passed, 12 skipped, 1 warning
 ```
 
-分层：unit 106 passed / integration 23 passed + 8 skipped / 根 tests 16 passed + 4 skipped。新增意图生成 5 个单测 + 2 个 Web API 用例，心跳接入 4 个单测。
+分层：unit 119 passed / integration 23 passed + 8 skipped / 根 tests 16 passed + 4 skipped。本轮新增：17 维契约 2 个、审批闭环 5 个、MCP 5 个、情绪动力学契约断言修正 1 个。
+
+前端另做 `npx tsc --noEmit` 静态检查通过（未跑 `vite build`，Docker 构建仍未实测）。
 
 **注意**：`pytest` 直接跑会挂起，必须排除 `tests/run_real_llm_test.py`（需要真实 LLM）。
 
@@ -148,7 +155,7 @@ pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/t
 
 ## 五、尚未验证的事项（重要）
 
-按用户要求，本轮**只做轻量静态检查（`py_compile` / YAML 解析 / 针对性单点自检），未跑全量测试套件**。以下必须验证：
+本轮已完成全量回归（158 passed / 12 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
 
 ### 5.1 批次 2 的 Docker 实测（完全未验证）
 
@@ -171,7 +178,17 @@ docker compose logs -f nuwa-core
 
 ### 5.3 17 维改动的影响面
 
-`to_vector()` 从 13 维变 17 维，**所有消费状态向量的代码都要核对**。已核对：`experimental/adaptive_pid.py`（已改为委托 `to_vector()`）。未核对：是否有其他模块自行拼装状态向量（建议全局搜 `to_vector` 与硬编码 `13`/`17`）。
+`to_vector()` 从 13 维变 17 维，**所有消费状态向量的代码都要核对**。本轮已全局核对并补全：`experimental/adaptive_pid.py`、`self_evolution_rl.py` 都委托 `to_vector()`；前端/注释里的“13 维”全部纠正为“8 维情绪谱 / 17 维状态向量”。`tests/unit/test_emotion_dynamics.py` 的 `check()` 原本只打印不断言（假绿），已改为失败即抛错，并把契约断言改为 17 维。
+
+### 5.4 渠道真实连通与 MCP 外部 Server（未实测）
+
+- 飞书/钉钉/企微渠道代码存在，但**真实连通从未验证**；路线 B 的主动消息目前通过 `on_message_callback` 抽象，WebUI 默认落到本地收件箱（`nuwa_core/proactive_inbox.py`），CLI 才注入飞书等真实渠道。
+- MCP Server 用 stdio JSON-RPC 自实现，已单测 `initialize` / `tools/list` / `tools/call` / 网关拦截；**未与真实 MCP 客户端（Claude Desktop 等）联调**。
+- MCP Client 已单测参数映射与结果转换；配置中的外部 Server 启动/**tools/list 真实进程未实测**（默认 `mcp.servers: []`）。
+
+### 5.5 路线 A 对照实验与记忆层 SDK（未做）
+
+用户决策为“路线 B 为主 + A 能力支撑 + 工具/伙伴闭环”。A 侧目前复用既有图记忆/梦境巩固能力，并已通过 MCP 暴露；**对照实验基准集、Recall@k 报告、独立 `nuwa-memory` SDK 尚未做**。
 
 ---
 
@@ -194,17 +211,30 @@ docker compose logs -f nuwa-core
 
 配置：`config.yaml` 的 `enable_heartbeat`（默认 true）与 `intent_interval`（默认 30 秒）由内核直读；关闭心跳后 `start_heartbeat()` 不创建任务，按轮次 tick 仍工作。
 
-**仍然没有做**：心跳只生成意图提案并写审计，不调用技能、不发消息、不触发 `on_message_callback`；把 L3 沟通意图接到主动发消息通道属批次 7（路线 B），必须先补人工确认。`/api/status` 增加 `heartbeat` 字段便于观察是否运行。
+**心跳本身仍不执行动作**：它只生成提案、把 `needs_confirmation` 的 L3 意图放进审批队列（不调用技能、不发消息、不触发 `on_message_callback`）。这是刻意边界。
 
-### 6.2 其余待办
+### 6.2 本轮已决策并完成
+
+用户决策：**批次 7 以路线 B（个人伴侣）为主 + A（记忆引擎）能力支撑 + 工具/伙伴闭环；技能按方案收敛；L3 走 WebUI + CLI 双确认；MCP 做 Server + Client**。
+
+| 事项 | 状态 |
+| --- | --- |
+| 前端资产 / 意图 / 审计面板 | 已完成，侧栏 11 个入口；意图面板含 L3 审批按钮与已发送主动消息 |
+| 批次 6 技能大一统 | 已完成：`SkillRegistry` 唯一事实来源，`SkillManager` 薄适配，WebUI 与内核共用实例 |
+| 批次 7 路线 B 闭环 | 已完成最小闭环：心跳提案 → L3 审批队列 → WebUI/CLI 裁决 → `on_message_callback` → 本地收件箱/真实渠道 → 审计 |
+| L3 人工确认 | 已完成：`nuwa_core/approval.py`；未批准绝不执行；拒绝/批准都写审计 |
+| 批次 8 MCP | 已完成 Server + Client 双向接入；tools 调用共用能力网关 |
+
+### 6.3 仍待办
 
 | 事项 | 说明 |
 | --- | --- |
-| 前端资产 / 意图面板 | `/api/assets`、`/api/audit`、`/api/intents` 已就绪，WebUI 未展示 |
-| 批次 6 技能大一统 | 收敛三套实现（`SkillManager` / `SkillRegistry` / dsh 插件），**破坏性，需单独评审** |
-| 批次 7 差异化主线 | 路线 A（记忆引擎）或路线 B（个人伴侣），需先决策 |
-| 批次 8 MCP Server | 与授权模型共用 |
+| Docker 实测 | 见 5.1，完全未验证 |
+| 渠道真实连通 | 飞书/钉钉/企微代码存在但未验证；WebUI 默认只写本地收件箱 |
+| 路线 A 对照实验 / SDK | 基准集、Recall@k 报告、独立 `nuwa-memory` SDK 未做 |
+| MCP 真实联调 | 未与真实 MCP 客户端/外部 Server 联调；配置默认 `mcp.servers: []` |
 | 恢复 `test_full_system.py` | 按当前架构重写，不要修补 |
+| 指标服务入口 | `run_server.py` 仍不启动 8080/8081 指标端口，见 5.2 |
 
 ---
 
@@ -235,6 +265,14 @@ python run_server.py --no-browser
 
 # Docker 一条命令（未实测，见 5.1）
 docker compose up -d --build
+
+# L3 审批（WebUI 与 CLI 共用队列）
+python nuwactl.py approvals list
+python nuwactl.py approvals approve <审批ID>
+python nuwactl.py approvals reject <审批ID>
+
+# MCP Server（stdio JSON-RPC，供外部客户端接入）
+python nuwactl.py mcp serve
 
 # 测试（必须排除 run_real_llm_test）
 pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q

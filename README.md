@@ -79,6 +79,9 @@ python nuwactl.py --help     # 项目管理 CLI
 
 - `nuwa_core/`：内核、状态、记忆、情绪、技能与指标，不依赖 Web 框架
 - `nuwa_core/intent.py`：意图生成（状态 → 提案 → 网关裁决，不执行）
+- `nuwa_core/approval.py`：L3 动作人工审批队列（WebUI 与 CLI 共用）
+- `nuwa_core/proactive_inbox.py`：WebUI 模式下主动消息的本地收件箱
+- `nuwa_core/mcp/`：MCP Server（暴露自身能力）与 Client（消费外部 Server）
 - `nuwa_server/`：FastAPI 应用、路由、会话存储（SQLModel + aiosqlite）、内核单例
 - `frontend/`：React 18 + TypeScript + Vite 6 单页应用，构建产物由 FastAPI 托管
 
@@ -181,10 +184,13 @@ graph_data = cortex.export_graph(limit=300)
 | GET | `/api/audit` | 技能与意图的裁决审计（最新在前） |
 | GET | `/api/intents` | 最近的意图提案与网关裁决 |
 | POST | `/api/intents/generate` | 按当前驱动力生成意图（只提案，不执行） |
+| GET | `/api/approvals` | L3 人工审批队列（WebUI 与 CLI 共用） |
+| POST | `/api/approvals/{id}/decide` | 批准 / 拒绝；批准后才发送并写审计 |
+| GET | `/api/proactive/messages` | 已发送的主动消息（WebUI 默认落在本地收件箱） |
 
 关于 SSE：`/api/chat` 用 `event: <name>\ndata: <json>` 格式。`skill_loaded` 事件在流式过程中累积到列表，随 `done` 事件前的处理一并发给用户端，并非在技能触发瞬间单独推送。
 
-管理面板侧边栏共 **8 个面板入口**：状态、技能、会话、记忆、分析、定时任务、日志、配置；另有主聊天界面。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
+管理面板侧边栏共 **11 个面板入口**：状态、技能、会话、记忆、分析、定时任务、日志、配置、资产、意图、审计；另有主聊天界面。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
 
 ## 技能系统
 
@@ -197,6 +203,10 @@ graph_data = cortex.export_graph(limit=300)
 注入 prompt 时只放 `name + description`（单条最长 500 字符），正文仅在模型输出 `<skill>name</skill>` 标记时按需读取。
 
 默认扫描目录（`SkillRegistry.DEFAULT_SKILLS_DIRS`）：`skills/`、`data/nuwa/skills/`、`~/.dsh/skills/`。Web 服务的注册表单例另按配置构造为 `<data_dir>/<project_name>/skills/` 与仓库 `skills/`。启停状态保存在数据目录的 JSON 文件中。
+
+`SkillManager` 已退化为薄适配层：发现、匹配、执行统一委托 `SkillRegistry`，ClawHub 的安装/卸载/搜索仍由它保留；Web 服务与内核共用同一个注册实例，避免“页面看到的技能”和“实际执行的技能”不一致。不可满足 `requires-*` / `os` 声明的技能会标为 `eligible=False`，不进 prompt 目录，也不可被执行；`user-invocable` / `disable-model-invocation` 在技能调用循环中生效。
+
+MCP 已双向接入：`nuwa_core/mcp/server.py` 把记忆检索、状态查询、技能目录暴露为 MCP tools（stdio JSON-RPC，`nuwactl mcp serve`）；`nuwa_core/mcp/client.py` 启动外部 MCP Server，把其 tools 注册为统一技能。两侧调用都经过能力网关裁决。
 
 仓库自带技能：`skills/find-skills`、`skills/multi-search-engine`、`skills/find-skills-0.1.0`。
 
@@ -220,6 +230,7 @@ graph_data = cortex.export_graph(limit=300)
 | 项目路径 | `project_name`、`data_dir`、`model_dir` |
 | 渠道 | `channels.feishu`（现有配置启用）、`channels.dingtalk` / `channels.wecom`（注释示例） |
 | Web 服务 | `server.host`、`server.port`、`server.auth_token` |
+| MCP | `mcp.servers`（外部 Server 列表：`name` / `command` / `args` / `env` / `enabled`；Server 侧固定启用） |
 
 环境变量覆盖（按代码实际读取）：
 
