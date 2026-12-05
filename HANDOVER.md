@@ -82,16 +82,16 @@ STATE_VECTOR_DIM = 17
 
 | 类别 | 包含 | 默认权限 |
 | --- | --- | --- |
-| `user` 用户资产 | 代码库、文件、账号、社交、日程、资金 | **不可见、不可用** |
-| `agent` 它的资产 | 记忆图谱、状态、技能库、工作区 | **可自主使用**（操作类型仍须在声明范围内） |
+| `user` 用户资产 | 代码库、文件、账号、社交、日程、资金、用户指定的模型 | **不可见、不可用**；仅明确授权 read/execute 后可读取和调用 |
+| `agent` 它的资产 | 记忆图谱、状态、技能库、工作区、Nuwa 自有的模型 | **L0 自主**：可读写、可调用、可销毁、可消耗（限声明的操作） |
 | `delegated` 授权资产 | 用户显式授予的部分 | 按授权范围，带期限、可撤销 |
 
 风险分级决定是否需要人工点头：
 
-- **L0** 只读自身 → 自动 + 审计
+- **L0** Nuwa 自主资产（读写/调用/销毁/消耗）→ 自动 + 审计
 - **L1** 只读授权 → 自动 + 审计
 - **L2** 可逆写入 → 自动 + 审计（可撤销）
-- **L3** 不可逆/外部副作用 → **必须人工确认**
+- **L3** 不可逆/外部副作用 → **必须人工确认**；用户资产经授权 read/execute 后可读取和调用，但副作用仍需确认
 
 ### 2.3 能力网关
 
@@ -120,13 +120,13 @@ STATE_VECTOR_DIM = 17
 ## 三、当前测试状态
 
 ```bash
-pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 184 passed, 5 skipped, 1 warning
+python -m pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
+# 203 passed, 5 skipped in 67.78s
 ```
 
-分层：本轮新增指标入口 2 个、配置热重载 3 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
+分层：本轮新增指标入口 2 个、配置热重载 3 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
 
-前端 `npx tsc --noEmit` 静态检查通过（未跑 `vite build`，Docker 构建仍未实测）。
+前端 `npm run build`（含 `tsc --noEmit`）通过，产物已写入 `nuwa_server/static/dist/`；Docker 多阶段构建本机无 docker 命令，待服务器实测。
 
 **注意**：`pytest` 直接跑会挂起，必须排除 `tests/run_real_llm_test.py`（需要真实 LLM）。
 
@@ -160,7 +160,7 @@ pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/t
 
 ## 五、尚未验证的事项（重要）
 
-已完成全量回归（184 passed / 5 skipped；本轮追加 3 个环境变量覆盖单测，本地单元+集成 168 passed / 1 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
+已完成全量回归（最新 203 passed / 5 skipped），但以下**外部依赖与端到端场景仍未实跑**，不要误判为已验证：
 
 ### 5.1 Docker 实测（本机无 docker，服务器待联调）
 
@@ -235,6 +235,7 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 | 批次 7 路线 B 闭环 | 已完成最小闭环：心跳提案 → L3 审批队列 → WebUI/CLI 裁决 → `on_message_callback` → 本地收件箱/真实渠道 → 审计 |
 | L3 人工确认 | 已完成：`nuwa_core/approval.py`；未批准绝不执行；拒绝/批准都写审计 |
 | 批次 8 MCP | 已完成 Server + Client 双向接入；tools 调用共用能力网关 |
+| 多模型聚合 | 已完成 `ModelHub`：多 provider 注册、`llm_model_name: auto` 由 LLM 自主选模型、模型作为 agent/user 资产经网关裁决；控制台新增「模型路由」面板与结构化模型注册编辑器；计费未接入，调用写审计 |
 
 ### 6.3 仍待办
 
@@ -244,7 +245,8 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 | 渠道真实连通 | 飞书/钉钉/企微代码存在但未验证；WebUI 默认只写本地收件箱 |
 | MCP 第三方客户端 | 已做真实进程联调，但未与 Claude Desktop 等官方客户端对接（协议自实现） |
 | 记忆评测深化 | 扩大基准集（>50 组）、引入 MRR/nDCG、图增强权重调参、真实 embedding 重跑 |
-| 前端构建实测 | `tsc --noEmit` 通过，但未跑 `vite build` / Docker 多阶段构建 |
+| 前端构建实测 | `tsc --noEmit` 与 `vite build` 已通过；Docker 多阶段构建本机无 docker 命令，待服务器实测 |
+| 计费模块 | 用户明确暂不接入；模型调用与 token 估计已写审计，后续可直接接计费 |
 
 ---
 

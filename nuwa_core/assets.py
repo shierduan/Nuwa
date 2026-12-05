@@ -2,18 +2,20 @@
 
 三类资产（所有者不同，默认权限不同）：
 
-- **user（用户资产）**：代码库、文件、账号、社交、日程、资金。默认**不可见、不可用**。
-- **agent（它的资产）**：记忆图谱、状态数据、技能库、工作区、自身凭据。默认**可自主使用**。
+- **user（用户资产）**：代码库、文件、账号、社交、日程、资金。默认**不可见、不可用**；
+  只有用户显式授权 read / execute 后才可读取和调用，且外部副作用仍需人工确认。
+- **agent（它的资产）**：记忆图谱、状态数据、技能库、工作区、模型、自身凭据。
+  默认**可自主读写、可调用、可销毁、可消耗**（在资产声明的 operations 范围内）。
 - **delegated（授权资产）**：用户显式授予的部分用户资产。按授权范围使用，带期限、可撤销。
 
 核心规则：**授权是资产从"用户"流向"它"的唯一通道**；未授权的用户资产等同不可见。
 
 风险分级决定是否需要人工确认：
 
-- L0 只读自身资产 → 自动执行 + 审计
+- L0 自主资产（自身，可读写/调用/销毁/消耗）→ 自动执行 + 审计
 - L1 只读授权资产 → 自动执行 + 通知
 - L2 可逆写入 → 按策略 + 可撤销
-- L3 不可逆 / 外部副作用 → **必须人工确认**
+- L3 不可逆 / 外部副作用 → **必须人工确认**（授权读/调用不等于免除确认）
 
 存储：JSON 落盘（与 skill_states.json 同一轻量范式），不引入新依赖。
 """
@@ -42,12 +44,12 @@ class AssetKind:
 
 class RiskLevel:
     """风险分级"""
-    L0 = 0   # 只读自身资产
+    L0 = 0   # 自主资产：可读写、可调用、可销毁、可消耗（限自身）
     L1 = 1   # 只读授权资产
     L2 = 2   # 可逆写入
     L3 = 3   # 不可逆 / 外部副作用
 
-    NAMES = {0: "L0 只读自身", 1: "L1 只读授权", 2: "L2 可逆写入", 3: "L3 外部副作用"}
+    NAMES = {0: "L0 自主资产", 1: "L1 只读授权", 2: "L2 可逆写入", 3: "L3 外部副作用"}
 
     @classmethod
     def requires_confirmation(cls, level: int) -> bool:
@@ -57,6 +59,15 @@ class RiskLevel:
     @classmethod
     def name(cls, level: int) -> str:
         return cls.NAMES.get(int(level), f"L{level} 未知")
+
+
+# L0 自主资产的完整操作集：可读写、可调用、可销毁、可消耗（限自身资产）
+# agent 资产是否在声明中使用这些操作由各类资产自行决定（如技能仅声明 execute）。
+AGENT_OPERATIONS = ["read", "write", "execute", "destroy", "consume"]
+
+# 非副作用操作：授权后即使资产整体为 L3，也可读取/调用而不必逐次确认。
+# 副作用操作（send / destroy / pay 等）不在此列，始终按风险等级要求确认。
+NON_SIDE_EFFECT_OPERATIONS = ["read", "execute"]
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -171,9 +182,9 @@ class AssetRegistry:
     def _register_builtin_assets(self) -> None:
         """登记内置资产
 
-        - agent 资产：默认可自主使用，L0 只读为主
+        - agent 资产：默认可自主读写、调用、销毁、消耗（L0，限自身）
         - user 资产占位：主动消息渠道默认**不可见不可用**，只有用户显式
-          授权后才进入 delegated；即便授权，L3 仍须人工确认。
+          授权 read/execute 后才可读取和调用；L3 外部副作用仍须人工确认。
           它让"社交饥渴 → 想说话"这条意图有明确的资产边界。
         """
         builtins = [
@@ -183,7 +194,7 @@ class AssetRegistry:
                 kind=AssetKind.AGENT,
                 risk=RiskLevel.L0,
                 description="它自己的长期记忆：向量库、图谱、巩固结果",
-                operations=["read", "write"],
+                operations=list(AGENT_OPERATIONS),
             ),
             Asset(
                 id="agent.state",
@@ -191,7 +202,7 @@ class AssetRegistry:
                 kind=AssetKind.AGENT,
                 risk=RiskLevel.L0,
                 description="17 维状态向量、情绪谱、神经递质",
-                operations=["read", "write"],
+                operations=list(AGENT_OPERATIONS),
             ),
             Asset(
                 id="agent.skills",
@@ -199,15 +210,15 @@ class AssetRegistry:
                 kind=AssetKind.AGENT,
                 risk=RiskLevel.L0,
                 description="已注册技能及其正文",
-                operations=["read", "execute"],
+                operations=list(AGENT_OPERATIONS),
             ),
             Asset(
                 id="user.channel.message",
                 name="主动消息渠道（用户资产）",
                 kind=AssetKind.USER,
                 risk=RiskLevel.L3,
-                description="用户社交渠道：默认不可用，授权后仍需人工确认才能发送",
-                operations=["send"],
+                description="用户社交渠道：授权 read/execute 后可读取调用，send 仍需人工确认",
+                operations=["read", "execute", "send"],
             ),
         ]
         for asset in builtins:

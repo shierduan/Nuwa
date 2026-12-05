@@ -70,6 +70,7 @@ def main() -> int:
               f"enabled={hb.get('enabled')} interval={hb.get('intent_interval')}")
 
     for path, label in [
+        ("/api/models", "模型路由 API"),
         ("/api/assets", "资产 API"),
         ("/api/intents", "意图 API"),
         ("/api/audit", "审计 API"),

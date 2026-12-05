@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { SettingsCard, toast } from "./ui";
+import { ModelConfigEditor } from "./ModelConfigEditor";
 
 type Config = Record<string, any>;
 
@@ -36,7 +37,6 @@ const GROUPS: Group[] = [
     fields: [
       { key: "llm_base_url", label: "API 地址", type: "text", hint: "OpenAI 兼容端点", restart: true },
       { key: "llm_api_key", label: "API 密钥", type: "password", sensitive: true, hint: "也可用 NUWA_LLM_API_KEY 环境变量注入", restart: true },
-      { key: "llm_model_name", label: "模型名称", type: "text", restart: true },
       { key: "llm_temperature", label: "温度", type: "number", min: 0, max: 2, step: 0.1, restart: true },
       { key: "llm_max_tokens", label: "最大 Token", type: "number", min: 256, step: 256, restart: true },
     ],
@@ -226,6 +226,9 @@ export const ConfigEditor: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* 多模型注册（结构化编辑） */}
+      <ModelConfigEditor config={config} onChange={(next) => { setConfig(next); setDirty(true); setResult(null); }} />
 
       {/* 分组表单 */}
       {GROUPS.map((g) => (

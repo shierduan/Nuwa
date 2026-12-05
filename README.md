@@ -78,6 +78,7 @@ python nuwactl.py --help     # 项目管理 CLI
 三层，职责边界如下：
 
 - `nuwa_core/`：内核、状态、记忆、情绪、技能与指标，不依赖 Web 框架
+- `nuwa_core/model_hub.py`：多 API 聚合与模型注册；`llm_model_name: auto` 时由 LLM 自主选模型
 - `nuwa_core/intent.py`：意图生成（状态 → 提案 → 网关裁决，不执行）
 - `nuwa_core/approval.py`：L3 动作人工审批队列（WebUI 与 CLI 共用）
 - `nuwa_core/proactive_inbox.py`：WebUI 模式下主动消息的本地收件箱
@@ -168,7 +169,8 @@ graph_data = cortex.export_graph(limit=300)
 | GET/POST | `/api/sessions` | 会话列表 / 新建会话 |
 | GET/PUT/DELETE | `/api/sessions/{sid}` | 会话详情 / 改名 / 删除 |
 | GET | `/api/search` | 消息全文搜索 |
-| GET | `/api/status` | 内核状态、运行时长（`uptime_seconds` / `uptime_hint`）、心跳状态、技能摘要、最近会话 |
+| GET | `/api/status` | 内核状态、运行时长（`uptime_seconds` / `uptime_hint`）、心跳状态、模型路由摘要、技能摘要、最近会话 |
+| GET | `/api/models` | 已注册模型、API provider、auto 模式与最近使用的模型 |
 | GET | `/api/skills` | 技能目录（含来源与冲突） |
 | GET | `/api/skills/{name}` | 单条技能详情（按需加载正文） |
 | PUT | `/api/skills/{name}/toggle` | 技能启停 |
@@ -192,7 +194,7 @@ graph_data = cortex.export_graph(limit=300)
 
 关于 SSE：`/api/chat` 用 `event: <name>\ndata: <json>` 格式。`skill_loaded` 事件在流式过程中累积到列表，随 `done` 事件前的处理一并发给用户端，并非在技能触发瞬间单独推送。
 
-管理面板侧边栏共 **11 个面板入口**：状态、技能、会话、记忆、分析、定时任务、日志、配置、资产、意图、审计；另有主聊天界面。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
+管理面板侧边栏共 **12 个面板入口**：状态、技能、模型路由、会话、记忆、分析、定时任务、日志、配置、资产、意图、审计；另有主聊天界面。前端源码在 `frontend/src/`，依赖 React 18、TypeScript、Vite 6、Tailwind CSS 3、zustand、lucide-react；记忆图谱用原生 Canvas 2D 自写力导向布局，无额外图可视化依赖。
 
 ## 技能系统
 
@@ -234,6 +236,7 @@ hits = client.recall("周末爱好", top_k=3)
 | 段落 | 关键字段 |
 | --- | --- |
 | LLM | `llm_base_url`、`llm_api_key`、`llm_model_name`、`llm_temperature`、`llm_max_tokens` |
+| 多模型聚合 | `model_providers`（多 OpenAI 兼容端点）、`models`（模型归属 / 能力描述）、`model_decision_model`（auto 决策模型）；`llm_model_name: auto` 启用自主选择，当前默认注释示例、走单模型 |
 | 生物节律 | `energy_recovery_rate`、`energy_consumption_base`、`energy_consumption_system`、`energy_critical_threshold` |
 | 记忆 | `memory_ttl_days`、`memory_max_retrieval`、`memory_emotion_weight` |
 | 缓存 | `cache_enabled`、`cache_ttl`、`cache_vector_maxsize`、`cache_response_maxsize`、`cache_memory_maxsize`、`cache_state_maxsize` |
@@ -249,6 +252,7 @@ hits = client.recall("周末爱好", top_k=3)
 环境变量覆盖（按代码实际读取）：
 
 - Web 服务：`NUWA_SERVER_HOST`、`NUWA_SERVER_PORT`、`NUWA_AUTH_TOKEN`（`nuwa_server/service.py`）
+- LLM：`NUWA_LLM_API_KEY`、`NUWA_LLM_BASE_URL`、`NUWA_LLM_MODEL_NAME`（覆盖顶层字段，并填充 `model_providers` 中的占位 provider）
 - WebSocket / 指标：`NUWA_WS_HOST`、`NUWA_WS_PORT`、`NUWA_METRICS_PORT`、`NUWA_METRICS_HOST`（`server_async.py`）
 - 日志级别：`NUWA_LOG_LEVEL`（`nuwa_core/logging_config.py`）
 - 向量后端选择：`NUWA_VECTOR_BACKEND`（`nuwa_core/memory_cortex.py`，当前仅实现了 zvec）

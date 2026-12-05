@@ -8,6 +8,25 @@ llm_model_name: "local-model"
 llm_temperature: 0.7
 llm_max_tokens: 512
 
+# ========== 多模型聚合（可选）==========
+# 配置 model_providers 后启用聚合；llm_model_name: auto 时 Nuwa 自主选模型。
+# 每个模型都是资产：owner=agent 归 Nuwa（L0，自主读写/调用/销毁/消耗）；
+# owner=user 归用户（L3，仅明确授权 read/execute 后可读取和调用）。
+# 计费模块暂未接入，调用会记录模型与 token 到审计日志。
+# model_providers:
+#   - id: local
+#     base_url: "http://127.0.0.1:1234/v1"
+#     api_key: "lm-studio"
+#     models: ["local-model"]
+#     note: "本地 LM Studio"
+# models:
+#   - id: "local-model"
+#     provider_id: local
+#     owner: agent
+#     capability: "本地通用对话"
+#     cost_hint: "零成本"
+# model_decision_model: ""
+
 # ========== 生物节律配置 ==========
 energy_recovery_rate: 0.0003
 energy_consumption_base: 0.04

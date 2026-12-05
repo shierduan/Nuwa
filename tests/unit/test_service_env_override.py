@@ -32,6 +32,27 @@ def test_env_override_does_not_write_yaml(monkeypatch, tmp_path):
     assert "sk-secret" not in (cfg_dir / "config.yaml").read_text(encoding="utf-8")
 
 
+def test_env_override_fills_placeholder_provider(monkeypatch, tmp_path):
+    """Docker 注入的 LLM 变量也要覆盖 model_providers 里的占位凭据/地址"""
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.yaml").write_text(
+        "model_providers:\n"
+        "  - id: kilo\n"
+        "    base_url: REPLACE_WITH_LLM_BASE_URL\n"
+        "    api_key: REPLACE_WITH_LLM_API_KEY\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("nuwa_server.service._project_root", lambda: tmp_path)
+    monkeypatch.setenv("NUWA_LLM_API_KEY", "sk-from-env")
+    monkeypatch.setenv("NUWA_LLM_BASE_URL", "https://gateway.example/v1")
+
+    service = importlib.import_module("nuwa_server.service")
+    provider = service.get_config()["model_providers"][0]
+    assert provider["api_key"] == "sk-from-env"
+    assert provider["base_url"] == "https://gateway.example/v1"
+
+
 def test_no_env_keeps_yaml_value(monkeypatch, tmp_path):
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir()

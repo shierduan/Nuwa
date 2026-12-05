@@ -11,10 +11,14 @@
 
 风险策略：
 
-- L0 只读自身资产 → 自动执行
+- L0 自主资产（自身：读写/调用/销毁/消耗）→ 自动执行
 - L1 只读授权资产 → 自动执行（记审计）
 - L2 可逆写入     → 自动执行（记审计，可撤销）
 - L3 外部副作用   → **必须人工确认**
+
+L3 用户资产经明确授权 read / execute 后可读可调用；但涉及外部副作用的
+操作（send / delete / pay 等，或资产整体被判 L3）仍须人工确认——
+授权解决"能否访问"，确认解决"是否现在对外产生副作用"，两者不互相替代。
 """
 
 from __future__ import annotations
@@ -24,7 +28,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from .assets import Asset, AssetKind, AssetRegistry, RiskLevel
+from .assets import (
+    NON_SIDE_EFFECT_OPERATIONS, Asset, AssetKind, AssetRegistry, RiskLevel,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,8 +162,19 @@ class CapabilityGateway:
                 reason=f"资产 {asset.id} 未授权操作 {operation}",
             )
 
+        # L3 用户/delegated 资产：明确授权 read/execute 后可读可调用，
+        # 但外部副作用操作（send/delete/pay 等）仍需人工确认。
+        # 授权解决"能否访问"，确认解决"是否现在对外产生副作用"。
+        authorized_read_only = (
+            risk >= RiskLevel.L3
+            and asset.kind in (AssetKind.USER, AssetKind.DELEGATED)
+            and operation in NON_SIDE_EFFECT_OPERATIONS
+            and self.registry.is_authorized(asset.id, operation)
+        )
+
         # 2) 无人值守来源：不允许任何 L2 及以上动作
-        if trigger_source != "user" and risk >= RiskLevel.L2:
+        #    已授权的用户资产只读/调用是例外（例如主动提案读用户资料）。
+        if trigger_source != "user" and risk >= RiskLevel.L2 and not authorized_read_only:
             return Decision(
                 allowed=False,
                 risk=risk,
@@ -165,8 +182,8 @@ class CapabilityGateway:
                 reason=f"来源 {trigger_source} 不允许执行 {RiskLevel.name(risk)} 动作",
             )
 
-        # 3) L3 必须人工确认
-        if RiskLevel.requires_confirmation(risk):
+        # 3) L3 必须人工确认（已授权的非副作用操作除外）
+        if RiskLevel.requires_confirmation(risk) and not authorized_read_only:
             return Decision(
                 allowed=False,
                 risk=risk,

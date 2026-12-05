@@ -68,6 +68,7 @@ from .skills.workspace import (
     load_workspace_skill_entries,
 )
 from .sync_compat import AsyncLLMClient
+from .model_hub import ModelHub, ModelSpec
 from .vector_store import MEMORY_TYPE_RAW
 
 logger = get_logger(__name__)
@@ -177,6 +178,7 @@ class NuwaKernelAsync:
         cache_ttl: int = 300,       # 缓存TTL（秒）
         enable_live2d: bool = False,  # 是否启用Live2D（默认改为False，暂时停用）
         max_tokens: int = 512,       # 最大token数
+        config: Optional[Dict[str, Any]] = None,  # 多模型注册（model_providers/models）
     ):
         """
         初始化女娲内核（统一异步架构）
@@ -203,6 +205,7 @@ class NuwaKernelAsync:
         self.base_url = base_url
         self.api_key = api_key
         self.model_name = model_name
+        self._last_model_id = ""  # 最近一次实际调用的模型（auto 决策结果）
         self.on_message_callback = on_message_callback
         self.max_tokens = max_tokens
 
@@ -232,11 +235,19 @@ class NuwaKernelAsync:
             logger.warning("缓存系统已禁用")
 
         # 5. 统一异步LLM客户端
+        # 配置有多模型（model_providers）时启用聚合客户端，否则走旧的单模型路径。
+        self._config = config or {}
+        self.model_hub: Optional[ModelHub] = None
+        if (config or {}).get("model_providers"):
+            self.model_hub = ModelHub(config, base_url, api_key, model_name)
         self.llm_client = AsyncLLMClient(base_url, api_key, model_name)
-        self._llm_available = self.llm_client.is_available()
+        self._llm_available = self.llm_client.is_available() or bool(
+            self.model_hub and self.model_hub.is_available()
+        )
 
         if self._llm_available:
-            logger.info("异步LLM客户端已初始化")
+            logger.info("异步LLM客户端已初始化%s",
+                        "（多模型聚合模式）" if self.model_hub else "")
         else:
             logger.warning("LLM客户端初始化失败，部分功能将受限")
 
@@ -339,6 +350,10 @@ class NuwaKernelAsync:
         from .capability_gateway import CapabilityGateway
         self._assets = get_asset_registry(data_dir, project_name)
         self._gateway = CapabilityGateway(self._assets)
+        # 把注册的模型登记为资产：owner=agent 自主调用，owner=user 需明确授权。
+        # 消费者可通过 /api/assets 查看并授权；每次调用经网关裁决（见 _call_llm_with_cache）。
+        if self.model_hub:
+            self._register_model_assets()
         # 意图引擎：状态 → 想做什么。只产出提案并提交网关裁决，从不执行。
         from .intent import IntentEngine
         from .approval import ApprovalQueue
@@ -741,6 +756,53 @@ class NuwaKernelAsync:
         except Exception as e:  # noqa: BLE001 - 审计异常不应影响对话
             logger.warning("记录技能审计失败: %s", e)
 
+    def _register_model_assets(self) -> None:
+        """把 ModelHub 中的模型注册为资产（幂等，不覆盖用户改过的归属）"""
+        from .assets import Asset, AssetKind, RiskLevel
+        for spec in self.model_hub.list_models():
+            model = ModelSpec(**spec)
+            asset_id = model.asset_id
+            if self._assets.get_asset(asset_id) is not None:
+                continue  # 已存在：用户可能调整过 owner/risk，不覆盖
+            is_user = model.owner == "user"
+            self._assets.register_asset(Asset(
+                id=asset_id,
+                name=f"模型：{model.id}",
+                kind=AssetKind.USER if is_user else AssetKind.AGENT,
+                # user 模型按 L3 处理：授权可读可调用，但消耗/外部调用仍需确认
+                risk=RiskLevel.L3 if is_user else RiskLevel.L0,
+                description=f"{model.capability}（provider={model.provider_id}）"[:200],
+                operations=["read", "execute", "consume"] if is_user
+                else ["read", "execute", "consume", "write", "destroy"],
+            ))
+
+    async def _resolve_model(self, messages: list, trigger_source: str = "user") -> Optional[ModelSpec]:
+        """解析本次调用的模型并过网关裁决；返回 None 表示被拦截"""
+        if not self.model_hub:
+            return None
+        try:
+            last_text = ""
+            for msg in reversed(messages):
+                if msg.get("role") == "user":
+                    last_text = str(msg.get("content") or "")
+                    break
+            model = await self.model_hub.resolve(messages, last_text)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("模型解析失败: %s", e)
+            self._audit_skill(trigger_source, "model.resolve", "", "error", str(e)[:200])
+            return None
+
+        decision = self._gateway.check_target(
+            model.asset_id, operation="execute",
+            trigger_source=trigger_source,
+        )
+        if not decision.allowed:
+            self._audit_skill(trigger_source, "model.execute", model.id,
+                              "blocked", decision.reason)
+            logger.warning("模型 %s 调用被网关拦截: %s", model.id, decision.reason)
+            return None
+        return model
+
     def _read_heartbeat_config(self) -> tuple:
         """读取 enable_heartbeat 与 intent_interval（默认启用 / 30 秒）
 
@@ -809,7 +871,8 @@ class NuwaKernelAsync:
         # 重建内核/外部连接才能生效的配置，只提示不强行应用
         for key in (
             "llm_base_url", "llm_api_key", "llm_model_name", "llm_temperature",
-            "llm_max_tokens", "project_name", "data_dir", "model_dir",
+            "llm_max_tokens", "model_providers", "models", "model_decision_model",
+            "project_name", "data_dir", "model_dir",
             "server", "mcp", "channels", "metrics_port",
         ):
             if key in cfg:
@@ -892,36 +955,56 @@ class NuwaKernelAsync:
 
         return result
 
-    async def _call_llm_with_cache(self, messages: list, temperature: float = 0.7, **kwargs) -> Optional[str]:
-        """调用LLM（带智能缓存）"""
+    async def _call_llm_with_cache(self, messages: list, temperature: float = 0.7,
+                                   trigger_source: str = "user", **kwargs) -> Optional[str]:
+        """调用LLM（带智能缓存 + 多模型路由 + 网关裁决）"""
         if not self._llm_available:
             return None
 
+        # 多模型：解析本次模型（auto 时由 LLM 自主决策）并过网关裁决
+        model = None
+        if self.model_hub:
+            model = await self._resolve_model(messages, trigger_source)
+            if model is None:
+                return None
+            cache_model = model.id
+        else:
+            cache_model = self.model_name
+
         # 检查缓存（使用智能键）
         if self.enable_cache and self.cache_manager:
-            cached = self.cache_manager.get_response_smart(messages, temperature, self.model_name)
+            cached = self.cache_manager.get_response_smart(messages, temperature, cache_model)
             if cached is not None:
-                # 生成简短的哈希用于显示
                 short_hash = hashlib.md5(str(messages).encode()).hexdigest()[:8]
                 logger.debug("使用缓存响应 (hash=%s...)", short_hash)
                 return cached
 
         # 调用LLM
         try:
-            response = await self.llm_client.chat_completions_create(
-                messages=messages,
-                temperature=temperature,
-                **kwargs
-            )
+            if self.model_hub and model:
+                response = await self.model_hub.chat_completions_create(
+                    model, messages=messages, temperature=temperature, **kwargs)
+            else:
+                response = await self.llm_client.chat_completions_create(
+                    messages=messages, temperature=temperature, **kwargs)
             response_text = response.choices[0].message.content.strip()
 
             # 存入缓存
             if self.enable_cache and self.cache_manager:
-                self.cache_manager.set_response_smart(messages, response_text, temperature, self.model_name)
+                self.cache_manager.set_response_smart(messages, response_text, temperature, cache_model)
 
+            # 审计：模型选择 + token 估计（计费模块未接入，先留痕）
+            if self.model_hub and model:
+                usage = getattr(response, "usage", None)
+                tokens = getattr(usage, "total_tokens", 0) if usage else 0
+                self._audit_skill(trigger_source, "model.call", model.id, "success",
+                                  f"selected={model.id} tokens={tokens} auto={self.model_hub.auto_mode}")
+                self._last_model_id = model.id
             return response_text
         except Exception as e:
             logger.exception("LLM调用失败: %s", e)
+            if self.model_hub and model:
+                self._audit_skill(trigger_source, "model.call", model.id, "error", str(e)[:200])
             return None
 
     # ==================== 核心处理方法 ====================
@@ -1081,6 +1164,7 @@ class NuwaKernelAsync:
             response_text = await self._call_llm_with_cache(
                 prompt,
                 temperature=0.7,
+                trigger_source=trigger_source,
                 max_tokens=self.max_tokens
             )
 

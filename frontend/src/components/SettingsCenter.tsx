@@ -2,7 +2,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import {
-  Activity, BarChart3, Bot, CalendarClock, ChevronRight, Database,
+  Activity, BarChart3, Bot, CalendarClock, ChevronRight, Cpu, Database,
   FileText, LayoutDashboard, Puzzle, ScrollText, Search, Settings,
   Shield, Sparkles, X,
 } from "lucide-react";
@@ -13,8 +13,10 @@ import {
   AssetsPanel, IntentsPanel, AuditPanel,
 } from "./panels-admin";
 import { ConfigEditor } from "./ConfigEditor";
+import { ModelsPanel } from "./ModelsPanel";
 
-type SectionKey = Exclude<PanelKey, "chat" | "center">;
+// 控制台内的分区：models 是新增的模型面板，不占 PanelKey（避免影响其他调用点）
+type SectionKey = Exclude<PanelKey, "chat" | "center"> | "models";
 
 const SECTIONS: { group: string; items: { key: SectionKey; label: string; desc: string; icon: React.ReactNode }[] }[] = [
   {
@@ -28,6 +30,7 @@ const SECTIONS: { group: string; items: { key: SectionKey; label: string; desc: 
     group: "智能",
     items: [
       { key: "skills", label: "技能管理", desc: "三源合并技能目录", icon: <Puzzle size={16} /> },
+      { key: "models", label: "模型路由", desc: "多 API 聚合 · auto 自主选择", icon: <Cpu size={16} /> },
       { key: "memory", label: "记忆皮层", desc: "图增强语义检索", icon: <Database size={16} /> },
       { key: "sessions", label: "会话管理", desc: "持久化会话与搜索", icon: <LayoutDashboard size={16} /> },
     ],
@@ -53,6 +56,7 @@ const SECTIONS: { group: string; items: { key: SectionKey; label: string; desc: 
 const PANELS: Record<SectionKey, React.FC> = {
   status: StatusPanel,
   skills: SkillsPanel,
+  models: ModelsPanel,
   sessions: SessionsPanel,
   memory: MemoryPanel,
   config: ConfigEditor,

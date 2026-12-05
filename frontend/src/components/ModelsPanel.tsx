@@ -1,0 +1,135 @@
+/** 模型注册与聚合调用面板：provider 状态、模型清单、owner、auto 决策结果 */
+import React from "react";
+import { Cpu, RefreshCw, Sparkles, Wifi, WifiOff } from "lucide-react";
+import { api } from "../api";
+import { Badge, EmptyState, SettingsCard, Spinner, toast } from "./ui";
+
+interface ModelInfo {
+  id: string; provider_id: string; owner: string; capability: string;
+  cost_hint: string; enabled: boolean;
+}
+interface ProviderInfo {
+  id: string; base_url: string; models: string[]; note: string; available: boolean;
+}
+interface ModelsResponse {
+  configured: boolean; models: ModelInfo[]; providers: ProviderInfo[];
+  auto_mode: boolean; current: string; last_used: string; error?: string;
+}
+
+export const ModelsPanel: React.FC = () => {
+  const [data, setData] = React.useState<ModelsResponse | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  const refresh = React.useCallback(async () => {
+    setBusy(true);
+    try {
+      const r = await api.get<ModelsResponse>("/api/models");
+      setData(r);
+      if (r.error) toast(r.error, "err");
+    } catch (e: any) { toast(e.message, "err"); }
+    setBusy(false);
+  }, []);
+  React.useEffect(() => { refresh(); }, [refresh]);
+
+  if (busy && !data) return <div className="flex justify-center py-16"><Spinner /></div>;
+
+  return (
+    <div className="space-y-4">
+      <SettingsCard title="模型路由" sub="多 API 聚合 · auto 自主选模型 · 调用经能力网关"
+        right={<button className="btn btn-secondary" onClick={refresh}><RefreshCw size={13} /> 刷新</button>}>
+        {!data?.configured ? (
+          <div className="py-4 space-y-2">
+            <p className="text-[13px]" style={{ color: "var(--nwa-label-primary)" }}>当前为单模型模式</p>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--nwa-label-tertiary)" }}>
+              在配置中填写 <code className="code-inline">model_providers</code> 即可启用多模型聚合；
+              将 <code className="code-inline">llm_model_name</code> 设为 <code className="code-inline">auto</code>
+              让 Nuwa 自己挑模型。修改后需重启服务。
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-lg p-3" style={{ background: "var(--nwa-layer-2)" }}>
+              <p className="text-[11px]" style={{ color: "var(--nwa-label-caption)" }}>路由模式</p>
+              <p className="text-[13px] font-medium mt-1 flex items-center gap-1.5"
+                style={{ color: "var(--nwa-label-primary)" }}>
+                <Sparkles size={13} style={{ color: "var(--nwa-accent)" }} />
+                {data?.auto_mode ? "auto 自主选择" : "指定模型"}
+              </p>
+            </div>
+            <div className="rounded-lg p-3" style={{ background: "var(--nwa-layer-2)" }}>
+              <p className="text-[11px]" style={{ color: "var(--nwa-label-caption)" }}>配置模型</p>
+              <p className="text-[13px] font-medium mt-1 truncate" style={{ color: "var(--nwa-label-primary)" }}>
+                {data?.current}
+              </p>
+            </div>
+            <div className="rounded-lg p-3" style={{ background: "var(--nwa-layer-2)" }}>
+              <p className="text-[11px]" style={{ color: "var(--nwa-label-caption)" }}>最近使用</p>
+              <p className="text-[13px] font-medium mt-1 truncate" style={{ color: "var(--nwa-label-primary)" }}>
+                {data?.last_used || "—"}
+              </p>
+            </div>
+          </div>
+        )}
+      </SettingsCard>
+
+      {!!data?.providers.length && (
+        <SettingsCard title="API 端点" sub="多 provider 聚合，逐个检测可用性">
+          <div className="space-y-2.5">
+            {data.providers.map((p) => (
+              <div key={p.id} className="rounded-lg p-3" style={{ background: "var(--nwa-layer-2)" }}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Cpu size={14} style={{ color: "var(--nwa-accent)" }} />
+                    <span className="text-[13px] font-medium" style={{ color: "var(--nwa-label-primary)" }}>{p.id}</span>
+                    <span className="text-[11px] truncate" style={{ color: "var(--nwa-label-caption)" }}>{p.base_url}</span>
+                  </div>
+                  {p.available
+                    ? <Badge tone="green"><span className="inline-flex items-center gap-1"><Wifi size={11} /> 可用</span></Badge>
+                    : <Badge tone="red"><span className="inline-flex items-center gap-1"><WifiOff size={11} /> 不可用</span></Badge>}
+                </div>
+                {p.note && <p className="text-[11px] mt-1.5" style={{ color: "var(--nwa-label-tertiary)" }}>{p.note}</p>}
+                <p className="text-[10.5px] mt-1" style={{ color: "var(--nwa-label-caption)" }}>
+                  模型：{p.models.join("、") || "未声明"}
+                </p>
+              </div>
+            ))}
+          </div>
+        </SettingsCard>
+      )}
+
+      <SettingsCard title="已注册模型" sub="owner=agent 自主调用；owner=user 需明确授权 read/execute">
+        {!data?.models.length ? (
+          <EmptyState text="尚未注册模型" />
+        ) : (
+          <div className="space-y-2.5">
+            {data.models.map((m) => (
+              <div key={m.id} className="rounded-lg p-3" style={{ background: "var(--nwa-layer-2)" }}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium truncate" style={{ color: "var(--nwa-label-primary)" }}>{m.id}</p>
+                    <p className="text-[11px] mt-0.5" style={{ color: "var(--nwa-label-caption)" }}>
+                      provider={m.provider_id}{m.cost_hint ? ` · ${m.cost_hint}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex gap-1.5 shrink-0">
+                    <Badge tone={m.owner === "user" ? "amber" : "green"}>
+                      {m.owner === "user" ? "用户资产（需授权）" : "Nuwa 资产（自主）"}
+                    </Badge>
+                    <Badge tone={m.enabled ? "acc" : "dim"}>{m.enabled ? "启用" : "停用"}</Badge>
+                  </div>
+                </div>
+                {m.capability && (
+                  <p className="text-[11px] mt-2" style={{ color: "var(--nwa-label-secondary)" }}>{m.capability}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </SettingsCard>
+
+      <p className="text-[11px] leading-relaxed" style={{ color: "var(--nwa-label-caption)" }}>
+        每次调用（含 auto 决策）都经能力网关裁决并写入审计；审计记录选中模型与 token 估计。计费对接模块暂未接入。
+      </p>
+    </div>
+  );
+};

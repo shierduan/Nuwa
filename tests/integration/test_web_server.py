@@ -111,6 +111,39 @@ class TestSmoke:
         body = r.json()
         assert "kernel" in body and "skills" in body and "sessions" in body
 
+    def test_models_endpoint_without_hub(self, client):
+        """未启用多模型时仍返回完整字段，前端无需 special-case"""
+        r = client.get("/api/models")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["configured"] is False
+        assert body["models"] == [] and body["providers"] == []
+        assert "current" in body and "auto_mode" in body
+
+    def test_models_endpoint_with_hub(self, client, monkeypatch):
+        from types import SimpleNamespace
+        from nuwa_server import service as service_mod
+
+        hub = SimpleNamespace(
+            list_models=lambda: [{"id": "m1", "provider_id": "p1", "owner": "agent"}],
+            list_providers=lambda: [{"id": "p1", "base_url": "http://p1", "available": True}],
+            auto_mode=True,
+            default_model="auto",
+        )
+
+        class _Kernel:
+            model_name = "fallback"
+            model_hub = hub
+            _last_model_id = "m1"
+
+        monkeypatch.setattr(service_mod, "get_kernel", lambda: _Kernel())
+        body = client.get("/api/models").json()
+        assert body["configured"] is True
+        assert body["auto_mode"] is True
+        assert body["current"] == "auto"
+        assert body["last_used"] == "m1"
+        assert body["models"][0]["id"] == "m1"
+
     def test_status_uptime_semantics(self, client, monkeypatch):
         """uptime_hint 必须是运行时长，而不是最后交互时间戳"""
         import time

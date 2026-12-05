@@ -16,6 +16,35 @@ llm_max_tokens: 4096
 # llm_api_key: "lm-studio"
 # llm_model_name: "local-model"
 
+# ========== 多模型聚合（可选）==========
+# 配置 model_providers 后启用聚合模式；llm_model_name: auto 表示让 Nuwa 自主选择。
+# 每个 provider 是一个 OpenAI 兼容端点；models 里的 owner=agent 可自主调用，
+# owner=user 需用户明确授权 read/execute 后才能读取和调用。
+# 计费模块暂未接入，但每次调用会记录模型与 token 数到审计日志。
+# model_providers:
+#   - id: kilo
+#     base_url: "https://api.kilo.ai/api/gateway"
+#     api_key: "REPLACE_WITH_YOUR_KILO_AI_JWT"
+#     models: ["nvidia/nemotron-3-ultra-550b-a55b:free"]
+#     note: "聚合平台，免费额度"
+#   - id: local
+#     base_url: "http://host.docker.internal:1234/v1"
+#     api_key: "lm-studio"
+#     models: ["local-model"]
+#     note: "本地 LM Studio，无网络成本"
+# models:
+#   - id: "nvidia/nemotron-3-ultra-550b-a55b:free"
+#     provider_id: kilo
+#     owner: agent            # agent 自主调用 / user 需授权
+#     capability: "通用对话，能力较强"
+#     cost_hint: "免费额度"
+#   - id: "local-model"
+#     provider_id: local
+#     owner: agent
+#     capability: "本地部署，隐私好、无网络成本"
+#     cost_hint: "零成本"
+# model_decision_model: ""    # 可选：指定用于 auto 决策的模型，默认用第一个可用模型
+
 # ========== 生物节律配置 ==========
 energy_recovery_rate: 0.0003
 energy_consumption_base: 0.04

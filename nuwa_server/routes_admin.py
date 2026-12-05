@@ -63,6 +63,11 @@ async def get_status() -> Dict[str, Any]:
             "llm_available": bool(getattr(kernel, "_llm_available", False)),
             "model": kernel.model_name,
             "base_url": kernel.base_url,
+            "model_routing": {
+                "configured": bool(getattr(kernel, "model_hub", None)),
+                "auto_mode": bool(getattr(getattr(kernel, "model_hub", None), "auto_mode", False)),
+                "last_used": getattr(kernel, "_last_model_id", ""),
+            },
             "state": snapshot,
             "project": kernel.project_name,
             "uptime_seconds": uptime_seconds,
@@ -257,6 +262,38 @@ async def get_analytics(days: int = Query(30, ge=1, le=365)) -> Dict[str, Any]:
 
 # ======================================================================
 # 资产与授权
+# ======================================================================
+# 模型注册与聚合调用
+# ======================================================================
+
+@router.get("/models")
+async def list_models() -> Dict[str, Any]:
+    """已注册的模型、provider 与当前选择（auto / 具体模型）"""
+    try:
+        kernel = service.get_kernel()
+        hub = getattr(kernel, "model_hub", None)
+        if hub is None:
+            return {
+                "configured": False,
+                "models": [],
+                "providers": [],
+                "auto_mode": False,
+                "current": getattr(kernel, "model_name", ""),
+                "last_used": getattr(kernel, "_last_model_id", ""),
+            }
+        return {
+            "configured": True,
+            "models": hub.list_models(),
+            "providers": hub.list_providers(),
+            "auto_mode": hub.auto_mode,
+            "current": hub.default_model,
+            "last_used": getattr(kernel, "_last_model_id", ""),
+        }
+    except Exception as e:
+        logger.exception("读取模型列表失败")
+        return {"configured": False, "models": [], "error": str(e)}
+
+
 # ======================================================================
 
 @router.get("/assets")

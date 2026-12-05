@@ -61,6 +61,22 @@ def get_config() -> Dict[str, Any]:
         val = os.environ.get(env_key)
         if val:
             cfg[cfg_key] = val
+
+    # 多模型部署：NUWA_LLM_API_KEY / NUWA_LLM_BASE_URL 也注入占位 provider，
+    # 否则启用 model_providers 后 Docker 环境变量只覆盖顶层键、provider 仍不可用。
+    api_key = os.environ.get("NUWA_LLM_API_KEY")
+    base_url = os.environ.get("NUWA_LLM_BASE_URL")
+    providers = cfg.get("model_providers")
+    if isinstance(providers, list):
+        for provider in providers:
+            if not isinstance(provider, dict):
+                continue
+            current_key = str(provider.get("api_key") or "")
+            if api_key and (not current_key or current_key.startswith("REPLACE_WITH_")):
+                provider["api_key"] = api_key
+            current_url = str(provider.get("base_url") or "")
+            if base_url and (not current_url or current_url.startswith("REPLACE_WITH_")):
+                provider["base_url"] = base_url
     return cfg
 
 
@@ -139,6 +155,7 @@ def get_kernel():
             enable_cache=cfg.get("cache_enabled", True),
             cache_ttl=cfg.get("cache_ttl", 300),
             max_tokens=cfg.get("llm_max_tokens", 4096),
+            config=cfg,
         )
         # WebUI 默认没有飞书/钉钉渠道实例：把经批准的主动消息写入本地收件箱，
         # 保证“批准 → 发送 → 可观测”的闭环成立；CLI 注入的回调不会被覆盖。
