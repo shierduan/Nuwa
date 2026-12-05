@@ -65,6 +65,7 @@ const GROUPS: Group[] = [
       ], restart: true },
       { key: "project_name", label: "项目名", type: "text", restart: true },
       { key: "data_dir", label: "数据目录", type: "text", restart: true },
+      { key: "model_dir", label: "模型目录", type: "text", restart: true },
       { key: "enable_debug_mode", label: "调试模式", type: "bool", restart: true },
     ],
   },

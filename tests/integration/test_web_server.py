@@ -224,6 +224,24 @@ class TestSmoke:
         assert r.status_code == 200
         assert "config" in r.json()
 
+    def test_config_save_returns_hot_reload_summary(self, client, monkeypatch):
+        """保存接口需区分已生效与需重启项，并返回嗅探结果"""
+        class HotReloadKernel:
+            def apply_runtime_config(self, cfg):
+                return {"applied": ["llm_api_key"], "requires_restart": ["server"]}
+
+            async def flush_runtime_config(self):
+                return {"closed": 1, "discovered": {"added": 2, "providers": []}}
+
+        monkeypatch.setattr(service, "save_config", lambda cfg: True)
+        monkeypatch.setattr(service, "get_kernel", lambda: HotReloadKernel())
+        r = client.put("/api/config", json={"config": {"llm_api_key": "test"}})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["applied"] == ["llm_api_key"]
+        assert body["requires_restart"] == ["server"]
+        assert body["discovered"]["added"] == 2
+
     def test_analytics(self, client):
         r = client.get("/api/analytics?days=7")
         assert r.status_code == 200

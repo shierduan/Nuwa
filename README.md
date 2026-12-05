@@ -180,7 +180,7 @@ graph_data = cortex.export_graph(limit=300)
 | GET | `/api/memory` | 语义检索记忆 |
 | GET | `/api/memory/graph` | 记忆图节点 / 边 / 社区 / 统计 |
 | GET | `/api/memory/{memory_id}/trajectory` | 单条记忆的演化轨迹 |
-| GET/PUT | `/api/config` | 读取 / 保存 `config/config.yaml`；PUT 后心跳/意图阈值/语义场开关立即生效，需重启的键通过 `requires_restart` 返回 |
+| GET/PUT | `/api/config` | 读取 / 保存 `config/config.yaml`；PUT 后心跳/意图阈值/语义场开关、LLM 连接与多模型注册立即生效，需重启的键通过 `requires_restart` 返回 |
 | GET | `/api/logs`、`/api/logs/files` | 日志查看（文件名白名单校验） |
 | GET | `/api/analytics` | Token / 消息量统计 |
 | GET/POST/PUT/DELETE | `/api/cron` | 定时任务 CRUD |
@@ -237,8 +237,9 @@ hits = client.recall("周末爱好", top_k=3)
 
 | 段落 | 关键字段 |
 | --- | --- |
-| LLM | `llm_base_url`、`llm_api_key`、`llm_model_name`、`llm_temperature`、`llm_max_tokens` |
-| 多模型聚合 | `model_providers`（多 OpenAI 兼容端点，支持 `/models` 自动嗅探）、`model_auto_discover`/`auto_discover`（自动嗅探开关）、`models`（模型归属 / 能力描述）、`model_decision_model`（auto 决策模型）；`llm_model_name: auto` 启用自主选择，当前默认注释示例、走单模型 |
+| LLM | `llm_base_url`、`llm_api_key`、`llm_model_name`、`llm_temperature`、`llm_max_tokens`；保存后重建客户端，无需重启 |
+| 多模型聚合 | `model_providers`（多 OpenAI 兼容端点，支持 `/models` 自动嗅探）、`model_auto_discover`/`auto_discover`（自动嗅探开关）、`models`（模型归属 / 能力描述）、`model_decision_model`（auto 决策模型）；保存后重建 `ModelHub` 立即生效，`llm_model_name: auto` 启用自主选择 |
+| 需重启 | `server`、`project_name`、`data_dir`、`model_dir`、`mcp`、`channels`、`metrics_port`；这些配置涉及监听端口、存储路径或外部连接，保存后不会热更新 |
 | 生物节律 | `energy_recovery_rate`、`energy_consumption_base`、`energy_consumption_system`、`energy_critical_threshold` |
 | 记忆 | `memory_ttl_days`、`memory_max_retrieval`、`memory_emotion_weight` |
 | 缓存 | `cache_enabled`、`cache_ttl`、`cache_vector_maxsize`、`cache_response_maxsize`、`cache_memory_maxsize`、`cache_state_maxsize` |

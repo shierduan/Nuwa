@@ -198,6 +198,16 @@ class AsyncLLMClient:
         """检查客户端是否可用"""
         return self.client is not None
 
+    async def close(self) -> None:
+        """关闭底层 OpenAI 客户端（配置热更新时释放旧连接）"""
+        client = self.client
+        self.client = None
+        if client is None:
+            return
+        close = getattr(client, "close", None)
+        if callable(close):
+            await close()
+
     async def test_connection(self) -> bool:
         """测试连接是否正常"""
         if not self.client:

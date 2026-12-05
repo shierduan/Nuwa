@@ -66,7 +66,7 @@ export const ModelConfigEditor: React.FC<{
         return;
       }
       updateProvider(i, { models: r.models });
-      toast(`嗅探到 ${r.count} 个模型，保存后重启生效`);
+      toast(`嗅探到 ${r.count} 个模型，保存后立即生效`);
     } catch (e: any) { toast(`嗅探失败: ${e.message}`, "err"); }
     finally { setDiscovering((prev) => ({ ...prev, [i]: false })); }
   };
@@ -102,7 +102,7 @@ export const ModelConfigEditor: React.FC<{
           <div className="flex items-center gap-1.5 mb-2">
             <Server size={13} style={{ color: "var(--nwa-accent)" }} />
             <span className="section-title">连接与生成参数</span>
-            <span className="text-[10px]" style={{ color: "var(--nwa-amber-600)" }}>修改需重启</span>
+            <span className="text-[10px]" style={{ color: "var(--nwa-green-600)" }}>保存后立即生效</span>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div className="col-span-2">
@@ -145,7 +145,7 @@ export const ModelConfigEditor: React.FC<{
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-3 items-center">
           <div>
             <label className="text-[12.5px]" style={{ color: "var(--nwa-label-primary)" }}>
-              路由模式<span className="ml-1.5 text-[10px]" style={{ color: "var(--nwa-amber-600)" }}>重启</span>
+              路由模式<span className="ml-1.5 text-[10px]" style={{ color: "var(--nwa-green-600)" }}>立即生效</span>
             </label>
             <p className="text-[10.5px] mt-0.5" style={{ color: "var(--nwa-label-caption)" }}>
               auto = Nuwa 自主选择；具体模型 ID = 固定调用
@@ -176,7 +176,7 @@ export const ModelConfigEditor: React.FC<{
             </p>
           ) : (
             <p className="text-[11px] pb-2" style={{ color: "var(--nwa-label-caption)" }}>
-              点击「嗅探」自动拉取 OpenAI 兼容 <code className="code-inline">/models</code> 目录；嗅探结果需保存并重启生效。
+              点击「嗅探」自动拉取 OpenAI 兼容 <code className="code-inline">/models</code> 目录；结果填入表单，保存后立即生效并持久化。
             </p>
           )}
           <div className="space-y-2.5">
@@ -286,7 +286,7 @@ export const ModelConfigEditor: React.FC<{
         </div>
 
         <p className="text-[10.5px] leading-relaxed" style={{ color: "var(--nwa-label-caption)" }}>
-          修改后点击顶部「保存」，需重启服务生效；嗅探结果也需保存才会持久化。计费模块暂未接入，调用会记录模型与 token 到审计日志。
+          修改后点击顶部「保存」，模型连接、路由模式与注册清单立即生效；嗅探结果也需保存才会持久化。计费模块暂未接入，调用会记录模型与 token 到审计日志。
         </p>
       </div>
     </SettingsCard>

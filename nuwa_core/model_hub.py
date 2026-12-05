@@ -209,22 +209,25 @@ class ModelHub:
             except Exception as e:  # noqa: BLE001
                 logger.warning("模型端点 %s 初始化失败: %s", p.id, e)
 
+    def _register_provider_default_models(self, legacy_model: str) -> None:
+        """显式 models 为空或全部无效时，把 provider 的模型注册为 agent 资产"""
+        for p in self._providers.values():
+            for mid in p.models:
+                self._models[mid] = ModelSpec(
+                    id=mid, provider_id=p.id, owner="agent",
+                    capability=p.note or f"来自 {p.id} 的模型",
+                )
+        if not self._models and legacy_model and legacy_model.lower() != "auto":
+            self._models[legacy_model] = ModelSpec(
+                id=legacy_model,
+                provider_id="default" if "default" in self._providers else next(iter(self._providers), "default"),
+                owner="agent", capability="默认模型",
+            )
+
     def _load_models(self, cfg: Dict[str, Any], legacy_model: str) -> None:
         raw = cfg.get("models") or []
         if not raw:
-            # 旧配置：把每个 provider 的 models 注册为 agent 资产
-            for p in self._providers.values():
-                for mid in p.models:
-                    self._models[mid] = ModelSpec(
-                        id=mid, provider_id=p.id, owner="agent",
-                        capability=p.note or f"来自 {p.id} 的模型",
-                    )
-            if not self._models and legacy_model:
-                self._models[legacy_model] = ModelSpec(
-                    id=legacy_model,
-                    provider_id="default" if "default" in self._providers else next(iter(self._providers), "default"),
-                    owner="agent", capability="默认模型",
-                )
+            self._register_provider_default_models(legacy_model)
             return
         for item in raw:
             try:
@@ -241,11 +244,27 @@ class ModelHub:
                 continue
             if m.id:
                 self._models[m.id] = m
+        if not self._models:
+            # 配置编辑器新增模型但尚未填写 ID 时，不应让 auto 路由无模型可用
+            self._register_provider_default_models(legacy_model)
 
     # ---------------- 查询 ----------------
 
     def is_available(self) -> bool:
         return bool(self._clients)
+
+    async def close(self) -> None:
+        """关闭 provider 客户端（配置热更新时释放旧连接）"""
+        clients = list(self._clients.values())
+        self._clients.clear()
+        self._decision_client = None
+        for client in clients:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception as e:  # noqa: BLE001 - 关闭旧连接失败不阻断新配置
+                    logger.warning("关闭模型 provider 客户端失败: %s", e)
 
     def get_model(self, model_id: str) -> Optional[ModelSpec]:
         return self._models.get(model_id)

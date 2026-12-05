@@ -51,7 +51,7 @@ Nuwa 是**实验性、研究性质**的 AI Agent 原型：不微调模型权重�
 | L3 闭环 | `approval.py` 人工审批队列；WebUI + CLI 双通道裁决；批准后经 `on_message_callback` 发送并写审计 |
 | MCP | Server 暴露记忆/状态/技能目录；Client 消费外部 Server；两侧共用能力网关 |
 | 指标入口修复 | `run_server.py`（WebUI 默认/Docker CMD）启动 8080 指标；`MetricsConfig.host` 支持 `NUWA_METRICS_HOST=0.0.0.0`（旧版硬编码 localhost 容器外不可达） |
-| 配置热重载 | `PUT /api/config` 立即生效：心跳开关/间隔、意图阈值、语义场开关；LLM/监听地址等返回 `requires_restart` 明确提示 |
+| 配置热重载 | `PUT /api/config` 立即生效：心跳开关/间隔、意图阈值、语义场开关、LLM 连接与多模型注册；监听端口/存储路径/外部渠道连接返回 `requires_restart` 明确提示 |
 | 全系统测试重写 | `tests/integration/test_full_system.py` 从 7 个 skip 改为 12 个真实用例（17 维契约→意图→网关、语义场、审批、记忆、进化持久化） |
 | 路线 A 支撑 | 独立 `nuwa_memory` SDK（注入式 embedding + 内存存储降级）+ `scripts/evals/memory_recall_bench.py` Recall@k 对照实验与报告 |
 | MCP 真实联调 | `tests/integration/test_mcp_process_e2e.py`：真实 stdio 子进程跑 initialize/tools/list/tools/call/注册链路 |
@@ -121,10 +121,10 @@ STATE_VECTOR_DIM = 17
 
 ```bash
 python -m pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
-# 211 passed, 5 skipped in 68.04s
+# 214 passed, 5 skipped in 69.52s
 ```
 
-分层：本轮新增指标入口 2 个、配置热重载 3 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个、模型目录嗅探核心 5 个、嗅探 API 3 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
+分层：本轮新增指标入口 2 个、配置热重载 4 个、全系统 12 个（原 7 个 skip）、SDK 4 个、MCP 进程联调 5 个、多模型/资产语义 12 个、模型路由 API 2 个、provider 环境变量覆盖 1 个、模型目录嗅探核心 5 个、嗅探 API 3 个、模型配置热更新 3 个。skip 从 12 降至 5：`test_full_system.py` 的 7 个废弃 skip 已被真实用例替换；剩余 5 个为缺 sentence-transformers（3）/prometheus-client（1）/需真实 LLM（1）。
 
 前端 `npm run build`（含 `tsc --noEmit`）通过，产物已写入 `nuwa_server/static/dist/`；Docker 多阶段构建本机无 docker 命令，待服务器实测。模型目录嗅探已用本地模拟 OpenAI 端点做端到端联调，`/api/models/discover` 正确返回嗅探到的 2 个模型。
 
@@ -183,7 +183,7 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 ### 5.2 运维问题（本轮已修两项）
 
 - ✅ **指标服务入口已修**：`run_server.py`（WebUI 默认/Docker CMD）启动指标收集器；`MetricsConfig.host` 支持 `NUWA_METRICS_HOST`，修复旧版硬编码 `localhost` 导致容器端口映射后外部不可达。可用 `NUWA_METRICS_ENABLED=0` 关闭。
-- ✅ **配置热重载已做**：`PUT /api/config` 立即生效心跳开关/间隔、意图阈值、语义场开关；LLM 连接、监听地址等通过 `requires_restart` 明确提示（前端配置面板会显示）。
+- ✅ **配置热重载已做**：`PUT /api/config` 立即生效心跳开关/间隔、意图阈值、语义场开关、LLM 连接与多模型注册；`server`/`project_name`/`data_dir`/`model_dir`/`mcp`/`channels` 等通过 `requires_restart` 明确提示（前端配置面板会显示）。
 - ⚠️ **8081 Prometheus 仍不可用**：当前环境缺 `prometheus-client`；装上后 `MetricsCollector` 会在 `http_port+1` 启动。
 
 ### 5.3 17 维改动的影响面
@@ -235,7 +235,7 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 | 批次 7 路线 B 闭环 | 已完成最小闭环：心跳提案 → L3 审批队列 → WebUI/CLI 裁决 → `on_message_callback` → 本地收件箱/真实渠道 → 审计 |
 | L3 人工确认 | 已完成：`nuwa_core/approval.py`；未批准绝不执行；拒绝/批准都写审计 |
 | 批次 8 MCP | 已完成 Server + Client 双向接入；tools 调用共用能力网关 |
-| 多模型聚合 | 已完成 `ModelHub`：多 provider 注册、`llm_model_name: auto` 由 LLM 自主选模型、模型作为 agent/user 资产经网关裁决；支持 `/models` 目录自动嗅探（启动补全空列表 + 手动嗅探/刷新）；控制台新增「模型路由」面板与结构化模型注册编辑器；计费未接入，调用写审计 |
+| 多模型聚合 | 已完成 `ModelHub`：多 provider 注册、`llm_model_name: auto` 由 LLM 自主选模型、模型作为 agent/user 资产经网关裁决；支持 `/models` 目录自动嗅探（启动补全空列表 + 手动嗅探/刷新）；模型连接与注册清单保存后重建运行时立即生效；控制台新增「模型路由」面板与结构化模型注册编辑器；计费未接入，调用写审计 |
 
 ### 6.3 仍待办
 

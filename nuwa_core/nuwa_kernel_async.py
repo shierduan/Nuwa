@@ -73,6 +73,20 @@ from .vector_store import MEMORY_TYPE_RAW
 
 logger = get_logger(__name__)
 
+# 配置热更新分类：
+# - 模型相关配置可重建客户端 / ModelHub，无需重启进程；
+# - 目录、端口、外部渠道连接需要重建内核或监听，必须重启。
+MODEL_HOT_CONFIG_KEYS = (
+    "llm_base_url", "llm_api_key", "llm_model_name", "llm_temperature",
+    "llm_max_tokens", "model_providers", "models", "model_decision_model",
+    "model_auto_discover",
+)
+RESTART_CONFIG_KEYS = (
+    "project_name", "data_dir", "model_dir",
+    "server", "mcp", "channels", "metrics_port",
+)
+
+
 # 跨平台文件锁定实现
 class FileLock:
     """跨平台文件锁定类，用于确保只有一个进程运行"""
@@ -166,6 +180,33 @@ class NuwaKernelAsync:
             cls._file_lock.release()
             logger.debug("文件锁已释放")
 
+    @staticmethod
+    def _coerce_float(value: Any, default: float,
+                      low: Optional[float] = None,
+                      high: Optional[float] = None) -> float:
+        """配置数值容错：非法值回退默认值"""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return float(default)
+        if low is not None:
+            number = max(low, number)
+        if high is not None:
+            number = min(high, number)
+        return number
+
+    @staticmethod
+    def _coerce_int(value: Any, default: int,
+                    low: Optional[int] = None) -> int:
+        """配置整数容错：非法值回退默认值"""
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return int(default)
+        if low is not None:
+            number = max(low, number)
+        return number
+
     def __init__(
         self,
         project_name: str = "nuwa",
@@ -208,6 +249,8 @@ class NuwaKernelAsync:
         self._last_model_id = ""  # 最近一次实际调用的模型（auto 决策结果）
         self.on_message_callback = on_message_callback
         self.max_tokens = max_tokens
+        self.temperature = self._coerce_float(
+            (config or {}).get("llm_temperature", 0.7), 0.7, 0.0, 2.0)
 
         logger.info("=" * 60)
         logger.info("启动 NuwaKernel (统一异步架构)")
@@ -237,6 +280,8 @@ class NuwaKernelAsync:
         # 5. 统一异步LLM客户端
         # 配置有多模型（model_providers）时启用聚合客户端，否则走旧的单模型路径。
         self._config = config or {}
+        self._stale_llm_clients: List[Any] = []
+        self._pending_model_refresh = False
         self.model_hub: Optional[ModelHub] = None
         if (config or {}).get("model_providers"):
             self.model_hub = ModelHub(config, base_url, api_key, model_name)
@@ -787,6 +832,90 @@ class NuwaKernelAsync:
             self._register_model_assets()
         return report
 
+    def _rebuild_llm_runtime(self, cfg: Dict[str, Any]) -> None:
+        """按最新配置重建 LLM 客户端 / ModelHub（保存配置后立即生效）。
+
+        不重建内核、不触碰数据目录；旧客户端延迟异步关闭，避免打断当前请求。
+        """
+        merged = dict(getattr(self, "_config", {}) or {})
+        merged.update(cfg or {})
+        self._config = merged
+
+        base_url = str(merged.get("llm_base_url", getattr(self, "base_url", "")) or "")
+        api_key = str(merged.get("llm_api_key", getattr(self, "api_key", "")) or "")
+        model_name = str(merged.get("llm_model_name", getattr(self, "model_name", "")) or "")
+        self.max_tokens = self._coerce_int(
+            merged.get("llm_max_tokens", self.max_tokens), self.max_tokens, low=1)
+        self.temperature = self._coerce_float(
+            merged.get("llm_temperature", self.temperature), self.temperature, 0.0, 2.0)
+        self.base_url = base_url
+        self.api_key = api_key
+        self.model_name = model_name
+
+        old_hub = getattr(self, "model_hub", None)
+        old_client = getattr(self, "llm_client", None)
+        self._stale_llm_clients = list(getattr(self, "_stale_llm_clients", []) or [])
+        if old_hub is not None:
+            self._stale_llm_clients.append(old_hub)
+        if old_client is not None:
+            self._stale_llm_clients.append(old_client)
+
+        self.model_hub = ModelHub(merged, base_url, api_key, model_name) if merged.get("model_providers") else None
+        self.llm_client = AsyncLLMClient(base_url, api_key, model_name)
+        self._llm_available = self.llm_client.is_available() or bool(
+            self.model_hub and self.model_hub.is_available()
+        )
+        self.sync_client = self.llm_client.get_sync_wrapper() if self._llm_available else None
+
+        # 遗留记忆组件持有同步客户端引用，热更新后同步替换
+        for component_name in ("memory_dreamer", "consolidator"):
+            component = getattr(self, component_name, None)
+            if component is None:
+                continue
+            try:
+                component.llm_client = self.sync_client
+                component.model_name = model_name
+            except Exception as e:  # noqa: BLE001 -  memory 组件不能阻断配置保存
+                logger.warning("更新 %s 的模型配置失败: %s", component_name, e)
+
+        if self.model_hub:
+            registry = getattr(self, "_assets", None)
+            if registry is not None:
+                self._register_model_assets()
+            self._pending_model_refresh = True
+
+        logger.info(
+            "LLM 运行时配置已热更新: model=%s providers=%d max_tokens=%d temperature=%.2f",
+            model_name or "(未配置)",
+            len(self.model_hub.list_providers()) if self.model_hub else 0,
+            self.max_tokens,
+            self.temperature,
+        )
+
+    async def flush_runtime_config(self) -> Dict[str, Any]:
+        """保存配置后的异步收尾：关闭旧客户端、按需嗅探新端点模型目录"""
+        report: Dict[str, Any] = {"closed": 0, "discovered": None}
+
+        stale = list(getattr(self, "_stale_llm_clients", []) or [])
+        self._stale_llm_clients = []
+        for client in stale:
+            close = getattr(client, "close", None)
+            if not callable(close):
+                continue
+            try:
+                await close()
+                report["closed"] += 1
+            except Exception as e:  # noqa: BLE001 - 旧客户端关闭失败不影响新配置
+                logger.warning("关闭旧 LLM 客户端失败: %s", e)
+
+        if getattr(self, "_pending_model_refresh", False):
+            self._pending_model_refresh = False
+            try:
+                report["discovered"] = await self.refresh_model_catalog(only_empty=True)
+            except Exception as e:  # noqa: BLE001 - 嗅探失败不阻断配置保存
+                logger.warning("热更新后模型目录嗅探失败: %s", e)
+        return report
+
     async def _resolve_model(self, messages: list, trigger_source: str = "user") -> Optional[ModelSpec]:
         """解析本次调用的模型并过网关裁决；返回 None 表示被拦截"""
         if not self.model_hub:
@@ -879,13 +1008,24 @@ class NuwaKernelAsync:
             self._semantic_field_enabled = bool(cfg["enable_semantic_field"])
             applied.append("enable_semantic_field")
 
-        # 重建内核/外部连接才能生效的配置，只提示不强行应用
-        for key in (
-            "llm_base_url", "llm_api_key", "llm_model_name", "llm_temperature",
-            "llm_max_tokens", "model_providers", "models", "model_decision_model",
-            "project_name", "data_dir", "model_dir",
-            "server", "mcp", "channels", "metrics_port",
-        ):
+        # 模型连接 / 多模型注册无需重启：重建 ModelHub 与客户端即可生效
+        model_keys = [key for key in MODEL_HOT_CONFIG_KEYS if key in cfg]
+        if model_keys:
+            rebuild = getattr(self, "_rebuild_llm_runtime", None)
+            if callable(rebuild):
+                try:
+                    rebuild(cfg)
+                    applied.extend(model_keys)
+                except Exception as e:  # noqa: BLE001 - 写盘已成功，明确告诉用户未生效
+                    logger.exception("模型配置热更新失败")
+                    requires_restart.extend(model_keys)
+                    self._audit_skill("config", "model.runtime_reload", "", "error", str(e)[:200])
+            else:
+                # 轻量替身（如单测）没有完整内核能力时，保守提示重启
+                requires_restart.extend(model_keys)
+
+        # 目录、端口、外部渠道连接确实需要重建进程
+        for key in RESTART_CONFIG_KEYS:
             if key in cfg:
                 requires_restart.append(key)
 
@@ -1174,7 +1314,7 @@ class NuwaKernelAsync:
             # 9. 调用LLM（带缓存）
             response_text = await self._call_llm_with_cache(
                 prompt,
-                temperature=0.7,
+                temperature=self.temperature,
                 trigger_source=trigger_source,
                 max_tokens=self.max_tokens
             )
@@ -1267,8 +1407,8 @@ class NuwaKernelAsync:
         try:
             response_stream = await self.llm_client.chat_completions_create(
                 messages=prompt,
-                temperature=0.7,
-                max_tokens=512,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
                 stream=True
             )
 

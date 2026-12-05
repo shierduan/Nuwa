@@ -60,6 +60,18 @@ def test_register_providers_and_models():
     assert ModelSpec(**by_id["m1"]).asset_id == "model.m1"
 
 
+def test_invalid_model_entries_fallback_to_provider_models():
+    """配置编辑器新增但未填 ID 的模型不应让 auto 路由无模型可用"""
+    hub = ModelHub({
+        "llm_model_name": "auto",
+        "model_providers": [
+            {"id": "p1", "base_url": "http://p1", "api_key": "k1", "models": ["m1"]},
+        ],
+        "models": [{"id": "", "provider_id": "p1", "owner": "agent"}],
+    })
+    assert [m["id"] for m in hub.list_models()] == ["m1"]
+
+
 def test_auto_decision_selects_llm_choice():
     hub, fake = _hub_with_fake_clients('{"model": "m2"}')
     msgs = [{"role": "user", "content": "复杂推理任务"}]

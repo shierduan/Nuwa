@@ -191,13 +191,14 @@ class ConfigSaveRequest(BaseModel):
 async def put_config(req: ConfigSaveRequest) -> Dict[str, Any]:
     """保存 config.yaml，并热更新可安全变更的运行时配置。
 
-    心跳开关/间隔、意图阈值、语义场开关立即生效；LLM 连接、监听地址等
-    需要重建的配置通过 ``requires_restart`` 明确返回，不假装已生效。
+    心跳开关/间隔、意图阈值、模型连接与多模型注册立即生效；监听地址、目录、
+    外部渠道连接等需要重建进程的配置通过 ``requires_restart`` 明确返回。
     """
     if not service.save_config(req.config):
         raise HTTPException(500, "保存失败，请检查配置格式")
     applied: List[str] = []
     requires_restart: List[str] = []
+    extra: Dict[str, Any] = {}
     try:
         kernel = service.get_kernel()
         apply = getattr(kernel, "apply_runtime_config", None)
@@ -205,10 +206,18 @@ async def put_config(req: ConfigSaveRequest) -> Dict[str, Any]:
             result = apply(req.config) or {}
             applied = list(result.get("applied") or [])
             requires_restart = list(result.get("requires_restart") or [])
+        flush = getattr(kernel, "flush_runtime_config", None)
+        if callable(flush):
+            extra = await flush() or {}
     except Exception:
         logger.exception("运行时配置热更新失败（已写入磁盘）")
         requires_restart.append("配置热更新失败，需重启服务")
-    return {"ok": True, "applied": applied, "requires_restart": requires_restart}
+    body: Dict[str, Any] = {
+        "ok": True, "applied": applied, "requires_restart": requires_restart,
+    }
+    if extra.get("discovered") is not None:
+        body["discovered"] = extra["discovered"]
+    return body
 
 
 # ======================================================================
