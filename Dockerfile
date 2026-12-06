@@ -31,6 +31,9 @@ FROM python:3.11-slim AS runtime
 # 构建源可通过 --build-arg 覆盖；默认官方源，国内部署可传 aliyun 等镜像
 ARG DEBIAN_MIRROR=deb.debian.org
 ARG PIP_INDEX_URL=https://pypi.org/simple
+# sentence-transformers 会连带拉取数 GB 的 torch/CUDA 依赖；默认不装，代码支持优雅降级。
+# 需要 embedding 能力的部署可传 --build-arg WITH_EMBEDDINGS=true
+ARG WITH_EMBEDDINGS=false
 
 WORKDIR /app
 
@@ -59,7 +62,12 @@ RUN sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.
 
 # Python 依赖
 COPY requirements.txt .
-RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.txt
+RUN if [ "$WITH_EMBEDDINGS" = "true" ]; then \
+        cp requirements.txt /tmp/nuwa-requirements.txt; \
+    else \
+        grep -v '^sentence-transformers' requirements.txt > /tmp/nuwa-requirements.txt; \
+    fi \
+    && pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r /tmp/nuwa-requirements.txt
 
 # 项目代码
 COPY nuwa_core/ ./nuwa_core/
