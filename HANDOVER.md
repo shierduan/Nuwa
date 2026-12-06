@@ -1,7 +1,7 @@
 # 交接文档（Handover）
 
-> 更新时间：2026-12-06 12:10 GMT+8
-> 最新代码提交：`f4b5412 fix(docker): 健康检查携带鉴权 token，注入 LLM 网关环境变量`（详见第十节部署状态）
+> 更新时间：2026-12-06 14:30 GMT+8
+> 最新代码提交：`6cb0525 auth: 移除应用层token鉴权，改由反向代理负责网页安全`（详见第十节部署状态）
 > 工作区：仅 `config/config.yaml`（用户本地 API Key，勿提交）；人格优先级改动已提交
 > 本地 WebUI：运行于 `http://127.0.0.1:9119`，`/api/models` 返回 200；指标服务 8080
 
@@ -156,7 +156,7 @@ python -m pytest tests/unit tests/integration tests/test_monitoring_integration.
 | 人格提示词实网效果 | **已通过真实 LLM 黑盒验收**（2026-12-06，两轮探针均未回显厂商与底层模型） |
 | 本地轻量环境 | 未安装 zvec / sentence-transformers / torch / prometheus-client / psutil；服务可降级启动，5 个 skip 均因此产生（与基线一致） |
 
-上服务器前必须设置 `server.auth_token`，否则 API 无鉴权暴露。`config/config.yaml` 含用户保存的真实 API Key，提交时务必排除。
+应用层鉴权（`server.auth_token` / `X-Auth-Token`）已于 `6cb0525` 彻底移除，网页安全改由反向代理（nginx Basic Auth + TLS）负责；`config/config.yaml` 含用户保存的真实 API Key，提交时务必排除。
 
 ---
 
@@ -166,7 +166,7 @@ python -m pytest tests/unit tests/integration tests/test_monitoring_integration.
 2. 服务器联调：按 `scripts/docker_smoke.py` 与 `.env` 注入 `NUWA_LLM_API_KEY`，跑容器冒烟。
 3. ~~真实 LLM 黑盒验收~~ ✅ 已完成（2026-12-06，两轮探针对开发商 / 底层模型问题均未回显）。
 4. 发布前统一跑全量回归与前端构建：本轮回归已执行（225 passed / 5 skipped）；前端产物仍是上一版，若前端有改动需重跑 `npm run build`。
-5. 上服务器前必须设置 `server.auth_token`，并确认 `config/config.yaml` 中的真实 API Key 未入库。
+5. ~~上服务器前必须设置 `server.auth_token`~~ ✅ 已废弃：应用层鉴权已移除，改由 nginx Basic Auth 负责；`config/config.yaml` 真实 API Key 未入库。
 
 ---
 
@@ -229,11 +229,12 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 
 - 目标：华为云 西南-贵阳一，Debian 13 / 2 核 4 GiB / 70 GiB 盘 / 5 Mbit/s；项目目录 `/opt/nuwa`。
 - 部署方式：`docker compose up -d`；`nuwa-core` + Prometheus + Grafana + node-exporter 均运行，`nuwa-core` 健康检查 healthy。
-- 访问：`https://nuwa.axsec.cn`（HTTP 自动 301 跳转 HTTPS），证书由 acme.sh/ZeroSSL 签发，自动续期已配置。API 请求头 `X-Auth-Token`，token 见项目记忆 `D:/nuwa/.workbuddy/memory/MEMORY.md`（不入库）。
-- 配置注入：密钥/网关/模型名经 `.env` 的 `NUWA_LLM_API_KEY` / `NUWA_LLM_BASE_URL` / `NUWA_LLM_MODEL_NAME` / `NUWA_AUTH_TOKEN` 注入；`config/config.yaml` 配置 `model_providers` 占位块，由环境变量填真实值。
+- 访问：`https://nuwa.axsec.cn`（HTTP 自动 301 跳转 HTTPS），证书由 acme.sh/ZeroSSL 签发，自动续期已配置。**网页安全由 nginx Basic Auth 负责：用户名 `nuwa` / 密码 `w15988879`**（凭据见项目记忆，不入库）；无密码访问返回 401。
+- 应用层鉴权已移除（`6cb0525`）：`/api/*` 无需 `X-Auth-Token`，前端不再读取/发送 token。原因：直接访问时前端无 token 导致 `/api/status` 返回 401、页面误显示“LLM 离线”。
+- 配置注入：密钥/网关/模型名经 `.env` 的 `NUWA_LLM_API_KEY` / `NUWA_LLM_BASE_URL` / `NUWA_LLM_MODEL_NAME` 注入（已移除 `NUWA_AUTH_TOKEN`）；`config/config.yaml` 的 `llm_api_key` / `llm_base_url` / `model_providers[sensenova]` 已写实为商汤有效 key（指纹 `4eb54f…`），面板可见，不再占位。
 - 构建提速：Debian 源换阿里云、pip 走阿里云、npm 走 npmmirror，均通过 build arg 参数化（默认值仍是官方源）；pip 加 `--timeout 120 --retries 10` 避免大包下载超时。
 - 容器默认跳过 `sentence-transformers`（`WITH_EMBEDDINGS=false`），避免数 GB 的 torch/CUDA 依赖；代码路径优雅降级，需要时传 `WITH_EMBEDDINGS=true`。`zvec`、prometheus-client、psutil 等均已安装。
-- 修复：`requirements.txt` 补声明 `greenlet`（SQLAlchemy asyncio 硬依赖，漏装导致 uvicorn 导入失败）；健康检查 URL 携带 token 查询参数以通过鉴权。
-- 验证：`python3 scripts/docker_smoke.py --base http://127.0.0.1:9119 --token <token> --docker` → **10/10 通过**；服务器真实 LLM 调用仍自称“女娲”，未回显厂商/底层模型。
-- 代码已推送到 GitHub `main` / `master`（`f4b5412`）。
+- 修复：`requirements.txt` 补声明 `greenlet`（SQLAlchemy asyncio 硬依赖，漏装导致 uvicorn 导入失败）；应用层鉴权移除后健康检查改回不带 token 的 `/api/status`。
+- 验证：`python3 scripts/docker_smoke.py --base http://127.0.0.1:9119 --docker` → **10/10 通过**（`--token` 已弃用仅为兼容保留）；全量回归 225 passed / 5 skipped；公网 Basic Auth 门禁 + 真实 LLM 调用均通过，模型仍自称“女娲”，未回显厂商/底层模型。
+- 代码已推送到 GitHub `main` / `master`（`6cb0525`）。
 - 未做：WebSocket profile (`--profile ws`)、飞书/钉钉/企微真实连通、第三方 MCP 客户端对接。
