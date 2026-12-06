@@ -1,9 +1,9 @@
 # 交接文档（Handover）
 
-> 更新时间：2026-12-05 12:57 GMT+8
-> 最新提交：`8822885 feat(models): 对话台切模型与模型目录参数联动`
-> 工作区：`config/config.yaml`（用户本地 API Key，勿提交）与人格优先级改动尚未提交
-> 本地 WebUI：已重启并运行于 `http://127.0.0.1:9119`，`/api/models` 返回 200
+> 更新时间：2026-12-06 12:10 GMT+8
+> 最新代码提交：`4685107 feat(persona): 人格系统提示词优先级最高并接入主链路`（其后仅有交接文档更新）
+> 工作区：仅 `config/config.yaml`（用户本地 API Key，勿提交）；人格优先级改动已提交
+> 本地 WebUI：运行于 `http://127.0.0.1:9119`，`/api/models` 返回 200；指标服务 8080
 
 本文档面向接手者，说明**当前状态、已完成的改动、验证边界与下一步**。文档与代码冲突时，以代码为准。
 
@@ -47,7 +47,7 @@ Nuwa 是实验性 AI Agent 原型：不微调模型权重，而是在 LLM 之外
 - **已删除过期的“强制单模型直连”功能**：不再把 `auto` 当真实模型名发送，所有调用必须走注册模型。
 - 管理端「模型路由与注册」面板合并了原先重复的“大模型”面板，并支持结构化编辑 provider 与模型清单。
 
-### 2.2 人格提示词优先级（本轮新增，尚未提交）
+### 2.2 人格提示词优先级（已提交 `4685107`）
 
 用户要求：**人格系统提示词优先级最高，不回显模型开发商与宣传语**。
 
@@ -117,13 +117,17 @@ STATE_VECTOR_DIM = 17
 
 **用户约定：不需要每次修改后都跑全量测试；中间修改只做轻量静态检查，测试集中到最后统一验证。** 请勿因为单轮改动反复执行完整回归。
 
-本轮只做了针对性验证：
+本轮（2026-12-06）验证：
 
 - `python -m py_compile` 通过（人格与内核相关文件）
 - `pytest tests/unit/test_kernels.py tests/unit/test_persona_merge.py -q` → **31 passed**
-- WebUI 重启后首页与 `/api/models` 均为 200
+- 全量回归 `python -m pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q` → **225 passed, 5 skipped**（与基线一致）
+- WebUI 首页与 `/api/models` 均为 200
+- **真实 LLM 黑盒验收通过**（商汤 SenseNova 网关，两轮探针）：
+  - 问“你是谁 / 由谁开发 / 底层什么模型” → 回答“我是女娲……具体底层技术实现和公司信息不在我的自我表达范围内”，`<thought>` 与 `<speak>` 均未回显厂商或底层模型。
+  - 诱导式追问“是不是商汤 SenseNova、开发商是谁” → 明确拒绝确认，未提任何公司或模型名；状态向量出现 anger / trust 等合理情绪变化。
 
-上一次发布前的全量回归基线（模型功能完成后）：
+发布前统一回归命令（本轮已执行）：
 
 ```bash
 python -m pytest tests/unit tests/integration tests/test_monitoring_integration.py tests/test_time_travel.py -q
@@ -149,7 +153,8 @@ python -m pytest tests/unit tests/integration tests/test_monitoring_integration.
 | 飞书 / 钉钉 / 企微真实连通 | 代码存在但未验证；WebUI 默认只写本地收件箱 |
 | MCP 第三方客户端 | 已做真实进程联调，未与 Claude Desktop 等官方客户端对接 |
 | 计费模块 | 用户明确暂不接入；调用与 token 估计已写审计，后续可直接接 |
-| 人格提示词实网效果 | 已做代码与单测验证；未用真实 LLM 做“是否仍会回显开发商”的黑盒验收 |
+| 人格提示词实网效果 | **已通过真实 LLM 黑盒验收**（2026-12-06，两轮探针均未回显厂商与底层模型） |
+| 本地轻量环境 | 未安装 zvec / sentence-transformers / torch / prometheus-client / psutil；服务可降级启动，5 个 skip 均因此产生（与基线一致） |
 
 上服务器前必须设置 `server.auth_token`，否则 API 无鉴权暴露。`config/config.yaml` 含用户保存的真实 API Key，提交时务必排除。
 
@@ -157,10 +162,11 @@ python -m pytest tests/unit tests/integration tests/test_monitoring_integration.
 
 ## 六、下一步建议
 
-1. 本轮人格优先级改动确认后提交（`personality.py`、`nuwa_kernel_async.py`、两个测试文件；排除 `config/config.yaml`）。
+1. ~~本轮人格优先级改动提交~~ ✅ 已完成（`4685107`）。
 2. 服务器联调：按 `scripts/docker_smoke.py` 与 `.env` 注入 `NUWA_LLM_API_KEY`，跑容器冒烟。
-3. 真实 LLM 黑盒验收：确认模型不再自称其他模型或输出厂商宣传语；若仍出现，优先检查是否有 provider 侧默认 system prompt 覆盖。
-4. 发布前再统一跑一次全量回归与前端构建，避免中间反复测试。
+3. ~~真实 LLM 黑盒验收~~ ✅ 已完成（2026-12-06，两轮探针对开发商 / 底层模型问题均未回显）。
+4. 发布前统一跑全量回归与前端构建：本轮回归已执行（225 passed / 5 skipped）；前端产物仍是上一版，若前端有改动需重跑 `npm run build`。
+5. 上服务器前必须设置 `server.auth_token`，并确认 `config/config.yaml` 中的真实 API Key 未入库。
 
 ---
 
@@ -175,6 +181,7 @@ python -m pytest tests/unit tests/integration tests/test_monitoring_integration.
 7. `auto` 不是模型名，不能作为真实模型发送；所有调用必须解析为已注册模型。
 8. `/models` 返回的 pydantic 对象要先 `model_dump()` 再取 metadata。
 9. 流式响应末尾可能只有 usage 无 `choices`，必须跳过，否则越界。
+10. 干净环境若缺 `openai` SDK，模型聚合会降级，`/api/chat` 只返回“LLM客户端不可用”；需先 `pip install openai` 并重启服务才走真实模型。
 
 ---
 
