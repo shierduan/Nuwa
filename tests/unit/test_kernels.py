@@ -155,6 +155,9 @@ class TestPersonality:
         prompt = personality.build_system_prompt()
         assert isinstance(prompt, str)
         assert prompt.strip()
+        assert prompt.startswith("<identity_priority")
+        assert "不得介绍、复述或暗示底层模型的开发商" in prompt
+        assert prompt.index("<identity_priority") < prompt.index("<role_definition")
 
     def test_build_system_prompt_with_evolved_block(self, tmp_path):
         personality = Personality(data_dir=str(tmp_path), project_name="unit_test")

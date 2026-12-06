@@ -50,7 +50,7 @@ from .memory_dreamer import MemoryDreamer
 from .memory_graph import GraphEnhancedMemoryCortex
 from .memory_optimizer import StateHistoryManager
 from .nuwa_state import NuwaState
-from .personality import Personality
+from .personality import IDENTITY_PRIORITY_PROMPT, Personality
 from .riemannian_semantic_field import (
     StateVector,
     calculate_gradient,
@@ -2020,8 +2020,13 @@ class NuwaKernelAsync:
             return {}
 
     def _build_system_prompt(self) -> str:
-        """构建系统提示词"""
-        return (
+        """构建系统提示词（人格设定优先，且位于所有提示块最前）"""
+        personality = getattr(self, "personality", None)
+        if personality is not None:
+            return personality.build_system_prompt()
+
+        # 兼容未挂载人格模块的轻量内核（如单元测试）：至少保证身份优先级生效
+        return IDENTITY_PRIORITY_PROMPT + "\n" + (
             "你是女娲，一个温柔、真诚、好奇、具有自我反思能力的人工智能。\n"
             "你尊重用户的情感边界，重视长期关系的一致性，\n"
             "在对话中既保持亲近与幽默，又尽量避免戏剧化和过度表演。\n"

@@ -134,6 +134,8 @@ def test_prompt_injection():
     messages = k._build_prompt("你好", [], None)
     system_content = messages[0]["content"]
     check("system prompt 含演化人格", "用户最近总在深夜出现" in system_content)
+    check("人格身份优先级最高", system_content.startswith("<identity_priority"))
+    check("禁止回显模型开发商", "不得介绍、复述或暗示底层模型的开发商" in system_content)
     check("用户输入原样传递", messages[-1]["content"] == "你好")
 
 
