@@ -11,11 +11,15 @@
 # ---------------------------------------------------------------- 阶段 1：前端
 FROM node:20-slim AS frontend
 
+# 构建源可通过 --build-arg 覆盖；默认官方源，国内部署可传 npmmirror 等镜像
+ARG NPM_REGISTRY=https://registry.npmjs.org
+
 WORKDIR /build
 
 # 仅复制依赖清单以命中构建缓存
 COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+RUN npm config set registry "$NPM_REGISTRY" \
+    && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund)
 
 # 复制前端源码并构建
 COPY frontend/ ./
@@ -23,6 +27,10 @@ RUN npm run build
 
 # ---------------------------------------------------------------- 阶段 2：运行时
 FROM python:3.11-slim AS runtime
+
+# 构建源可通过 --build-arg 覆盖；默认官方源，国内部署可传 aliyun 等镜像
+ARG DEBIAN_MIRROR=deb.debian.org
+ARG PIP_INDEX_URL=https://pypi.org/simple
 
 WORKDIR /app
 
@@ -40,7 +48,9 @@ ENV PYTHONUNBUFFERED=1 \
     NUWA_METRICS_PORT=8080
 
 # 系统依赖：gcc/g++ 供原生扩展编译，curl 供健康检查
-RUN apt-get update && apt-get install -y \
+# Debian 13 使用 deb822 源（/etc/apt/sources.list.d/debian.sources），替换主机名即可切镜像
+RUN sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y \
     gcc \
     g++ \
     git \
@@ -49,7 +59,7 @@ RUN apt-get update && apt-get install -y \
 
 # Python 依赖
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.txt
 
 # 项目代码
 COPY nuwa_core/ ./nuwa_core/
