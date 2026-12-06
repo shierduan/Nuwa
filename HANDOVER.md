@@ -1,7 +1,7 @@
 # 交接文档（Handover）
 
 > 更新时间：2026-12-06 12:10 GMT+8
-> 最新代码提交：`4685107 feat(persona): 人格系统提示词优先级最高并接入主链路`（其后仅有交接文档更新）
+> 最新代码提交：`f4b5412 fix(docker): 健康检查携带鉴权 token，注入 LLM 网关环境变量`（详见第十节部署状态）
 > 工作区：仅 `config/config.yaml`（用户本地 API Key，勿提交）；人格优先级改动已提交
 > 本地 WebUI：运行于 `http://127.0.0.1:9119`，`/api/models` 返回 200；指标服务 8080
 
@@ -222,3 +222,18 @@ python scripts/docker_smoke.py --base http://<服务器IP>:9119 --docker
 | `docs/README.md` | 文档索引，标注历史文档哪些已过时 |
 | `docs/archive/` | 历史过程性文档，**非当前状态** |
 | `reports/memory_recall.md` | 记忆召回对照实验解读 |
+
+---
+
+## 十、生产部署状态（2026-12-06 完成）
+
+- 目标：华为云 西南-贵阳一，Debian 13 / 2 核 4 GiB / 70 GiB 盘 / 5 Mbit/s；项目目录 `/opt/nuwa`。
+- 部署方式：`docker compose up -d`；`nuwa-core` + Prometheus + Grafana + node-exporter 均运行，`nuwa-core` 健康检查 healthy。
+- 访问：`https://nuwa.axsec.cn`（HTTP 自动 301 跳转 HTTPS），证书由 acme.sh/ZeroSSL 签发，自动续期已配置。API 请求头 `X-Auth-Token`，token 见项目记忆 `D:/nuwa/.workbuddy/memory/MEMORY.md`（不入库）。
+- 配置注入：密钥/网关/模型名经 `.env` 的 `NUWA_LLM_API_KEY` / `NUWA_LLM_BASE_URL` / `NUWA_LLM_MODEL_NAME` / `NUWA_AUTH_TOKEN` 注入；`config/config.yaml` 配置 `model_providers` 占位块，由环境变量填真实值。
+- 构建提速：Debian 源换阿里云、pip 走阿里云、npm 走 npmmirror，均通过 build arg 参数化（默认值仍是官方源）；pip 加 `--timeout 120 --retries 10` 避免大包下载超时。
+- 容器默认跳过 `sentence-transformers`（`WITH_EMBEDDINGS=false`），避免数 GB 的 torch/CUDA 依赖；代码路径优雅降级，需要时传 `WITH_EMBEDDINGS=true`。`zvec`、prometheus-client、psutil 等均已安装。
+- 修复：`requirements.txt` 补声明 `greenlet`（SQLAlchemy asyncio 硬依赖，漏装导致 uvicorn 导入失败）；健康检查 URL 携带 token 查询参数以通过鉴权。
+- 验证：`python3 scripts/docker_smoke.py --base http://127.0.0.1:9119 --token <token> --docker` → **10/10 通过**；服务器真实 LLM 调用仍自称“女娲”，未回显厂商/底层模型。
+- 代码已推送到 GitHub `main` / `master`（`f4b5412`）。
+- 未做：WebSocket profile (`--profile ws`)、飞书/钉钉/企微真实连通、第三方 MCP 客户端对接。
