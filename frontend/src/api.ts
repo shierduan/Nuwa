@@ -1,11 +1,10 @@
-/** API 客户端：REST + SSE */
-
-const TOKEN = () => localStorage.getItem("nuwa_token") || "";
+/** API 客户端：REST + SSE
+ *  应用层鉴权已移除；部署安全由反向代理（nginx Basic Auth / TLS）负责。 */
 
 async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...opts,
-    headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN(), ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
   });
   if (!res.ok) {
     let detail = res.statusText;
@@ -35,7 +34,7 @@ export const api = {
   ): Promise<void> {
     return fetch("/api/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         session_id: sessionId, message,
         system_instruction: systemInstruction ?? null,

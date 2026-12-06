@@ -451,13 +451,12 @@ class TestIntents:
 
 
 class TestAuth:
-    def test_auth_token_required(self, client, monkeypatch):
+    def test_no_app_level_auth(self, client, monkeypatch):
+        """应用层鉴权已移除，安全由反向代理负责；即使设置了旧环境变量也不再拦截。"""
         monkeypatch.setenv("NUWA_AUTH_TOKEN", "secret-token")
-        import nuwa_server.app as app_mod
-        # 清除 server_settings 缓存（无缓存，直接读环境变量）
         r = client.get("/api/status")
-        assert r.status_code == 401
-        r2 = client.get("/api/status", headers={"X-Auth-Token": "secret-token"})
+        assert r.status_code == 200
+        r2 = client.get("/api/status", headers={"X-Auth-Token": "wrong-token"})
         assert r2.status_code == 200
         monkeypatch.delenv("NUWA_AUTH_TOKEN")
 

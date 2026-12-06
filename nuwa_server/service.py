@@ -101,7 +101,6 @@ def server_settings() -> Dict[str, Any]:
     return {
         "host": os.environ.get("NUWA_SERVER_HOST", cfg.get("host", DEFAULT_HOST)),
         "port": int(os.environ.get("NUWA_SERVER_PORT", cfg.get("port", DEFAULT_PORT))),
-        "auth_token": os.environ.get("NUWA_AUTH_TOKEN", cfg.get("auth_token", "")),
     }
 
 

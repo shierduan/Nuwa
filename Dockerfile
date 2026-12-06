@@ -93,7 +93,7 @@ EXPOSE 9119 8766 8080 8081
 
 # 健康检查：直接探测 WebUI 状态接口
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:9119/api/status?token=${NUWA_AUTH_TOKEN}" > /dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:9119/api/status" > /dev/null || exit 1
 
 # 默认启动 WebUI（--no-browser 避免容器内尝试打开浏览器）
 CMD ["python", "run_server.py", "--no-browser", "--host", "0.0.0.0", "--port", "9119"]

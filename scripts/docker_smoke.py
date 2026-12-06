@@ -3,7 +3,7 @@
 
 用法：
     python scripts/docker_smoke.py                    # 默认 http://127.0.0.1:9119
-    python scripts/docker_smoke.py --base http://host:9119 --token <auth_token>
+    python scripts/docker_smoke.py --base http://host:9119
     python scripts/docker_smoke.py --docker           # 附带 docker compose ps / logs 摘要
 
 退出码：0 全部通过；1 有失败项。
@@ -28,9 +28,8 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def http_get(base: str, path: str, token: str = "", timeout: float = 8.0):
+    # 应用层鉴权已移除；token 参数保留仅为兼容旧调用命令，不再发送鉴权头。
     req = urllib.request.Request(base.rstrip("/") + path)
-    if token:
-        req.add_header("X-Auth-Token", token)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "replace"), dict(r.headers)
@@ -43,7 +42,7 @@ def http_get(base: str, path: str, token: str = "", timeout: float = 8.0):
 def main() -> int:
     ap = argparse.ArgumentParser(description="Nuwa Docker 部署冒烟检查")
     ap.add_argument("--base", default="http://127.0.0.1:9119", help="WebUI 根地址")
-    ap.add_argument("--token", default="", help="auth_token（若配置了）")
+    ap.add_argument("--token", default="", help="已弃用：应用层鉴权已移除，保留仅为兼容旧命令")
     ap.add_argument("--metrics-port", type=int, default=8080, help="JSON 指标端口")
     ap.add_argument("--docker", action="store_true", help="附带 docker compose 状态检查")
     args = ap.parse_args()

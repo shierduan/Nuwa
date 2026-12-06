@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel
 
@@ -120,24 +120,9 @@ app.include_router(admin_router)
 
 
 # ======================================================================
-# 可选鉴权（配置 auth_token 后除静态资源外均需携带）
+# 应用层鉴权已移除：部署安全由反向代理（nginx Basic Auth / TLS）负责。
+# 若需应用层鉴权，请在反向代理层配置。
 # ======================================================================
-
-@app.middleware("http")
-async def auth_middleware(request: Request, call_next):
-    token = service.server_settings().get("auth_token", "")
-    if token:
-        path = request.url.path
-        is_static = path == "/" or path.startswith("/assets") or path.startswith("/docs")
-        provided = request.headers.get("X-Auth-Token") or request.query_params.get("token", "")
-        if not is_static and provided != token:
-            return StreamingResponse(
-                iter([json.dumps({"error": "未授权"})]),
-                status_code=401,
-                media_type="application/json",
-            )
-    return await call_next(request)
-
 
 # ======================================================================
 # 聊天 (SSE 流式)

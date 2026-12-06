@@ -58,7 +58,6 @@ const GROUPS: Group[] = [
     fields: [
       { key: "server.host", label: "监听地址", type: "text", hint: "0.0.0.0 允许外部访问", restart: true },
       { key: "server.port", label: "监听端口", type: "number", min: 1, max: 65535, restart: true },
-      { key: "server.auth_token", label: "访问令牌", type: "password", sensitive: true, hint: "公网部署必填；客户端用 X-Auth-Token", restart: true },
       { key: "log_level", label: "日志级别", type: "select", options: [
         { value: "DEBUG", label: "DEBUG" }, { value: "INFO", label: "INFO" },
         { value: "WARNING", label: "WARNING" }, { value: "ERROR", label: "ERROR" },
