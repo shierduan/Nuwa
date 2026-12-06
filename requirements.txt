@@ -62,8 +62,10 @@ openai>=1.0.0
 # torch>=2.0.0+cu118  # 如果使用CUDA
 
 # Web 服务会话存储（nuwa_server/storage.py 硬依赖 SQLModel + aiosqlite）
+# greenlet 是 SQLAlchemy asyncio 的硬依赖，漏装会导致 uvicorn 导入失败
 sqlmodel>=0.0.14
 aiosqlite>=0.18.0
+greenlet>=3.0.0
 
 # 向量数据库（记忆存储 - 必需）
 # zvec：阿里 Proxima 引擎，进程内嵌入式向量库（类 SQLite），零外部服务
