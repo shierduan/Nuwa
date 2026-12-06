@@ -35,6 +35,9 @@ services:
       # LLM 密钥：优先用宿主机环境变量，避免写进挂载的 config.yaml
       # 用法：NUWA_LLM_API_KEY=xxx docker compose up -d
       - NUWA_LLM_API_KEY=${NUWA_LLM_API_KEY:-}
+      - NUWA_LLM_BASE_URL=${NUWA_LLM_BASE_URL:-}
+      - NUWA_LLM_MODEL_NAME=${NUWA_LLM_MODEL_NAME:-}
+      - NUWA_AUTH_TOKEN=${NUWA_AUTH_TOKEN:-}
     networks:
       - nuwa-network
     labels:
